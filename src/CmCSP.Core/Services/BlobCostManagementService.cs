@@ -72,23 +72,6 @@ public sealed class BlobCostManagementService : ICostManagementService
     // Prevent concurrent cold fetches from all three Get*Async callers.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _fetchLocks = new(StringComparer.Ordinal);
 
-    // When set, only export rows whose SubscriptionId is in this set are parsed/persisted.
-    private HashSet<string>? _subscriptionFilter;
-
-    /// <summary>
-    /// Restricts collection to a subset of subscriptions. Used by the CostCollectorJob to
-    /// partition work across parallel executions (COLLECT_PARTITION_INDEX / COLLECT_PARTITION_COUNT);
-    /// because <c>CostFact</c>'s natural key is per-subscription, disjoint partitions never conflict.
-    /// <c>null</c> (the default, e.g. in the web app) parses every subscription found in the exports.
-    /// </summary>
-    public ISet<string>? SubscriptionFilter
-    {
-        get => _subscriptionFilter;
-        set => _subscriptionFilter = value is null
-            ? null
-            : new HashSet<string>(value, StringComparer.OrdinalIgnoreCase);
-    }
-
     private readonly ICacheService             _cache;
     private readonly CostManagementOptions               _options;
     private readonly DataLoadingStateService             _loadingState;
@@ -97,6 +80,7 @@ public sealed class BlobCostManagementService : ICostManagementService
     private readonly IDbContextFactory<CmcspDbContext>?  _dbFactory;
     private readonly TenantScopeAccessor?                _scopeAccessor;
     private readonly CustomerStore?                      _customers;
+    private readonly CostCollectionContextAccessor?       _collectionContextAccessor;
 
     public BlobCostManagementService(
         ICacheService             cache,
@@ -106,7 +90,8 @@ public sealed class BlobCostManagementService : ICostManagementService
         CostManagementService?               apiService = null,
         IDbContextFactory<CmcspDbContext>?   dbFactory  = null,
         TenantScopeAccessor?                 scopeAccessor = null,
-        CustomerStore?                       customers  = null)
+        CustomerStore?                       customers  = null,
+        CostCollectionContextAccessor?       collectionContextAccessor = null)
     {
         _cache        = cache;
         _options      = options;
@@ -116,10 +101,17 @@ public sealed class BlobCostManagementService : ICostManagementService
         _dbFactory    = dbFactory;
         _scopeAccessor = scopeAccessor;
         _customers    = customers;
+        _collectionContextAccessor = collectionContextAccessor;
     }
 
     // The current request's tenant scope (Unscoped in the single-tenant path or background work).
-    private TenantScope Scope => _scopeAccessor?.Current ?? TenantScope.Unscoped;
+    private TenantScope Scope =>
+        _collectionContextAccessor?.Current?.Scope ??
+        _scopeAccessor?.Current ??
+        TenantScope.Unscoped;
+
+    private IReadOnlySet<string>? SubscriptionFilter =>
+        _collectionContextAccessor?.Current?.SubscriptionIds;
 
     // Tenant-namespaced cache key so customers never share cached payloads (empty prefix in the
     // single-tenant path → keys are exactly as before).
@@ -861,7 +853,7 @@ public sealed class BlobCostManagementService : ICostManagementService
 
             var currency = GetField(fields, idxCurr).Trim();
             var subId    = GetField(fields, idxSubId).Trim();
-            if (_subscriptionFilter is { Count: > 0 } && !_subscriptionFilter.Contains(subId)) continue;
+            if (SubscriptionFilter is { } subscriptionFilter && !subscriptionFilter.Contains(subId)) continue;
             var subName  = GetField(fields, idxSubName).Trim();
             var meter    = GetField(fields, idxMeter).Trim();
             var rg       = GetField(fields, idxRg).Trim();

@@ -69,7 +69,9 @@ public sealed class CostManagementService : ICostManagementService
     // Tracks the last time a real API request was dispatched for each sub.
     // Checked before each ExecuteAsync call to enforce MinRequestInterval.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>
-        _lastRequestTime = new();
+        _lastRequestTime = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim>
+        _requestGates = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly IHttpClientFactory            _httpFactory;
     private readonly ICacheService       _cache;
@@ -79,6 +81,7 @@ public sealed class CostManagementService : ICostManagementService
     private readonly ILogger<CostManagementService> _logger;
     private readonly TenantScopeAccessor?           _scopeAccessor;
     private readonly CustomerStore?                 _customers;
+    private readonly CostCollectionContextAccessor?  _collectionContextAccessor;
 
     public CostManagementService(
         IHttpClientFactory           httpFactory,
@@ -88,7 +91,8 @@ public sealed class CostManagementService : ICostManagementService
         DataLoadingStateService        loadingState,
         ILogger<CostManagementService> logger,
         TenantScopeAccessor?           scopeAccessor = null,
-        CustomerStore?                 customers = null)
+        CustomerStore?                 customers = null,
+        CostCollectionContextAccessor? collectionContextAccessor = null)
     {
         _httpFactory  = httpFactory;
         _cache        = cache;
@@ -98,10 +102,23 @@ public sealed class CostManagementService : ICostManagementService
         _logger       = logger;
         _scopeAccessor = scopeAccessor;
         _customers     = customers;
+        _collectionContextAccessor = collectionContextAccessor;
     }
 
     // The current request's tenant scope (Unscoped in the single-tenant path or background work).
-    private TenantScope Scope => _scopeAccessor?.Current ?? TenantScope.Unscoped;
+    private TenantScope Scope =>
+        _collectionContextAccessor?.Current?.Scope ??
+        _scopeAccessor?.Current ??
+        TenantScope.Unscoped;
+
+    private IReadOnlyList<string> SubscriptionIds
+    {
+        get
+        {
+            var subscriptions = _collectionContextAccessor?.Current?.SubscriptionIds;
+            return subscriptions is null ? _options.SubscriptionIds : subscriptions.ToArray();
+        }
+    }
 
     // Tenant-namespaced cache key so customers never share cached payloads (empty prefix in the
     // single-tenant path → keys are exactly as before). Mirrors BlobCostManagementService.Scoped.
@@ -182,7 +199,7 @@ public sealed class CostManagementService : ICostManagementService
 
     public async Task<List<SubscriptionBudget>> GetSubscriptionBudgetsAsync(CancellationToken ct = default)
     {
-        var distinctSubs = _options.SubscriptionIds
+        var distinctSubs = SubscriptionIds
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -208,11 +225,11 @@ public sealed class CostManagementService : ICostManagementService
         }
 
         _logger.LogInformation("Fetching subscription budgets for {Count} subscription(s).",
-            _options.SubscriptionIds.Count);
+            SubscriptionIds.Count);
 
         var results = new List<SubscriptionBudget>();
         using var client = _httpFactory.CreateClient("AzureMgmt");
-        var token = await _tokenService.GetAccessTokenAsync(ct);
+        var token = await _tokenService.GetAccessTokenAsync(Scope.TenantId, ct);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         foreach (var subId in distinctSubs)
@@ -289,13 +306,13 @@ public sealed class CostManagementService : ICostManagementService
         }
 
         _logger.LogInformation("Fetching Advisor Cost recommendations for {Count} subscription(s) in parallel.",
-            _options.SubscriptionIds.Count);
+            SubscriptionIds.Count);
 
         using var client = _httpFactory.CreateClient("AzureMgmt");
-        var token = await _tokenService.GetAccessTokenAsync(ct);
+        var token = await _tokenService.GetAccessTokenAsync(Scope.TenantId, ct);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        var tasks = _options.SubscriptionIds
+        var tasks = SubscriptionIds
             .Select(subId => FetchAdvisorRecsForSubAsync(client, subId, ct));
         var perSub = await Task.WhenAll(tasks);
         var results = perSub.SelectMany(r => r).ToList();
@@ -408,15 +425,15 @@ public sealed class CostManagementService : ICostManagementService
         {
             // Bypass the cache if any current subscription IDs are missing from it
             // (e.g. a subscription was added through the UI after the cache was populated).
-            if (_options.SubscriptionIds.All(id => cached.ContainsKey(id)))
+            if (SubscriptionIds.All(id => cached.ContainsKey(id)))
                 return cached;
         }
 
         using var client = _httpFactory.CreateClient("AzureMgmt");
-        var token = await _tokenService.GetAccessTokenAsync(ct);
+        var token = await _tokenService.GetAccessTokenAsync(Scope.TenantId, ct);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        var tasks = _options.SubscriptionIds.Select(async subId =>
+        var tasks = SubscriptionIds.Select(async subId =>
         {
             var name = await GetSubscriptionDisplayNameAsync(client, subId, ct);
             return (subId, name);
@@ -440,13 +457,13 @@ public sealed class CostManagementService : ICostManagementService
         }
 
         _logger.LogInformation("Fetching Advisor scores for {Count} subscription(s) in parallel.",
-            _options.SubscriptionIds.Count);
+            SubscriptionIds.Count);
 
         using var client = _httpFactory.CreateClient("AzureMgmt");
-        var token = await _tokenService.GetAccessTokenAsync(ct);
+        var token = await _tokenService.GetAccessTokenAsync(Scope.TenantId, ct);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        var tasks = _options.SubscriptionIds
+        var tasks = SubscriptionIds
             .Select(subId => FetchAdvisorScoresForSubAsync(client, subId, ct));
         var perSub = await Task.WhenAll(tasks);
         var results = perSub.SelectMany(r => r).ToList();
@@ -606,13 +623,13 @@ public sealed class CostManagementService : ICostManagementService
 
         _logger.LogInformation(
             "Fetching native forecast ({Metric}) for {Count} subscription(s) ({From:yyyy-MM-dd}–{To:yyyy-MM-dd}).",
-            metric, _options.SubscriptionIds.Count, monthStart, monthEnd);
+            metric, SubscriptionIds.Count, monthStart, monthEnd);
 
         // Aggregate per day across all subscriptions; a day is "forecast" if any
         // contributing subscription row is forecast (i.e. past today's actuals).
         var perDay = new Dictionary<DateTime, (decimal Cost, bool IsForecast)>();
 
-        foreach (var subId in _options.SubscriptionIds)
+        foreach (var subId in SubscriptionIds)
         {
             try
             {
@@ -671,7 +688,7 @@ public sealed class CostManagementService : ICostManagementService
         await ThrottleAsync(subscriptionId, ct);
 
         using var client = _httpFactory.CreateClient("AzureMgmt");
-        var token = await _tokenService.GetAccessTokenAsync(ct);
+        var token = await _tokenService.GetAccessTokenAsync(Scope.TenantId, ct);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var response = await client.PostAsJsonAsync(url, body, JsonOpts, ct);
@@ -751,7 +768,7 @@ public sealed class CostManagementService : ICostManagementService
 
         _logger.LogInformation(
             "Fetching publisher-type (Marketplace) breakdown for {Count} subscription(s).",
-            _options.SubscriptionIds.Count);
+            SubscriptionIds.Count);
 
         // Resolve which subscriptions to query and the tenant authority each one needs. In the
         // single-tenant path this is just the configured home subs on the home token; under
@@ -806,7 +823,7 @@ public sealed class CostManagementService : ICostManagementService
         // Legacy single-tenant path (or registry unavailable): exactly as before — home subs, home token.
         if (scope.IsUnscoped || _customers is null || !_customers.IsEnabled)
         {
-            foreach (var s in _options.SubscriptionIds) map[s] = null;
+            foreach (var s in SubscriptionIds) map[s] = null;
             return [.. map.Select(kv => (kv.Key, kv.Value))];
         }
 
@@ -833,7 +850,7 @@ public sealed class CostManagementService : ICostManagementService
         var home = await _customers.GetHomeCustomerAsync(ct);
         var homeInScope = scope.IsPartner || (home is not null && scope.CustomerIds.Contains(home.Id));
         if (homeInScope)
-            foreach (var s in _options.SubscriptionIds)
+            foreach (var s in SubscriptionIds)
                 if (!map.ContainsKey(s)) map[s] = null;
 
         return [.. map.Select(kv => (kv.Key, kv.Value))];
@@ -933,14 +950,14 @@ public sealed class CostManagementService : ICostManagementService
         var allRows = new List<CostRow>();
         bool anyError = false;
 
-        if (_options.SubscriptionIds.Count == 0)
+        if (SubscriptionIds.Count == 0)
         {
             _logger.LogWarning("No subscription IDs configured – returning empty dataset.");
             _loadingState.Update(cacheKey, LoadPhase.Failed, "No subscriptions configured");
             return allRows;
         }
 
-        foreach (var subId in _options.SubscriptionIds)
+        foreach (var subId in SubscriptionIds)
         {
             try
             {
@@ -1018,20 +1035,29 @@ public sealed class CostManagementService : ICostManagementService
     /// </summary>
     private async Task ThrottleAsync(string subscriptionId, CancellationToken ct)
     {
-        var now  = DateTime.UtcNow;
-        var last = _lastRequestTime.GetOrAdd(subscriptionId, DateTime.MinValue);
-        var gap  = now - last;
-
-        if (gap < MinRequestInterval)
+        var gate = _requestGates.GetOrAdd(subscriptionId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            var wait = MinRequestInterval - gap;
-            _logger.LogDebug(
-                "Rate-limit pacing: waiting {Ms}ms before next request for {SubId}.",
-                (int)wait.TotalMilliseconds, subscriptionId);
-            await Task.Delay(wait, ct);
-        }
+            var now  = DateTime.UtcNow;
+            var last = _lastRequestTime.GetOrAdd(subscriptionId, DateTime.MinValue);
+            var gap  = now - last;
 
-        _lastRequestTime[subscriptionId] = DateTime.UtcNow;
+            if (gap < MinRequestInterval)
+            {
+                var wait = MinRequestInterval - gap;
+                _logger.LogDebug(
+                    "Rate-limit pacing: waiting {Ms}ms before next request for {SubId}.",
+                    (int)wait.TotalMilliseconds, subscriptionId);
+                await Task.Delay(wait, ct);
+            }
+
+            _lastRequestTime[subscriptionId] = DateTime.UtcNow;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>
@@ -1047,7 +1073,7 @@ public sealed class CostManagementService : ICostManagementService
         CancellationToken ct)
     {
         using var client = _httpFactory.CreateClient("AzureMgmt");
-        var token = await _tokenService.GetAccessTokenAsync(ct);
+        var token = await _tokenService.GetAccessTokenAsync(Scope.TenantId, ct);
         client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", token);
 
@@ -1085,7 +1111,7 @@ public sealed class CostManagementService : ICostManagementService
                     rateLimitRetries++;
 
                     // Refresh token in case it expired during the wait
-                    token = await _tokenService.GetAccessTokenAsync(ct);
+                    token = await _tokenService.GetAccessTokenAsync(Scope.TenantId, ct);
                     client.DefaultRequestHeaders.Authorization =
                         new AuthenticationHeaderValue("Bearer", token);
 

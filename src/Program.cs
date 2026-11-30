@@ -168,6 +168,7 @@ builder.Services.AddSingleton<TenantNameService>();
 // the singleton cost service for cache-key prefixing + SQL scoping. Singleton because it wraps
 // an AsyncLocal whose value is per-async-flow (published by CostPageBase before each load).
 builder.Services.AddSingleton<TenantScopeAccessor>();
+builder.Services.AddSingleton<CostCollectionContextAccessor>();
 
 // ── Azure services ─────────────────────────────────────────────
 // AzureTokenService is Singleton: MSAL manages its own internal token cache.

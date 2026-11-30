@@ -81,6 +81,7 @@ builder.Services.AddSingleton<CollectionAuditService>();
 // bootstrap "home" customer so per-customer scoping works once multi-tenancy is enabled.
 builder.Services.AddSingleton<CustomerStore>();
 builder.Services.AddSingleton<TenantScopeAccessor>();
+builder.Services.AddSingleton<CostCollectionContextAccessor>();
 
 if (costOptions.ExportBlob.Enabled)
 {
@@ -110,7 +111,7 @@ _ = host.Services.GetRequiredService<SubscriptionStoreService>();
 // owning CustomerId and (in service-principal mode) read with a per-tenant GDAP token. The same
 // COLLECT_PARTITION_COUNT/INDEX then splits the *customer* set across executions for scale-out.
 var customerStore = host.Services.GetRequiredService<CustomerStore>();
-var scopeAccessor = host.Services.GetRequiredService<TenantScopeAccessor>();
+var collectionContextAccessor = host.Services.GetRequiredService<CostCollectionContextAccessor>();
 
 var partitionCount = Math.Max(1, ParseIntEnv("COLLECT_PARTITION_COUNT", 1));
 var partitionIndex = Math.Clamp(ParseIntEnv("COLLECT_PARTITION_INDEX", 0), 0, partitionCount - 1);
@@ -166,28 +167,24 @@ try
         // (CostFact upserts are idempotent, but re-parsing every blob on each replica is wasteful).
         if (partitionIndex == 0 && homeCustomer is not null && homeSubs.Count > 0)
         {
-            scopeAccessor.Current = new TenantScope
+            using (collectionContextAccessor.Push(new CostCollectionContext(new TenantScope
             {
                 IsUnscoped  = false,
                 IsPartner   = false,
                 CustomerIds = [homeCustomer.Id],
                 TenantId    = homeCustomer.TenantId
-            };
+            }, homeSubs)))
+            {
+                subscriptionCount += homeSubs.Count;
 
-            costOptions.SubscriptionIds.Clear();
-            costOptions.SubscriptionIds.AddRange(homeSubs);
-            if (costService is BlobCostManagementService blobHome)
-                blobHome.SubscriptionFilter = new HashSet<string>(homeSubs, StringComparer.OrdinalIgnoreCase);
+                logger.LogInformation(
+                    "CostCollector[{CorrelationId}]: collecting home tenant ({Subs} subscription(s)) from export blobs.",
+                    correlationId, homeSubs.Count);
 
-            subscriptionCount += homeSubs.Count;
-
-            logger.LogInformation(
-                "CostCollector[{CorrelationId}]: collecting home tenant ({Subs} subscription(s)) from export blobs.",
-                correlationId, homeSubs.Count);
-
-            var homeResult = await costService.RefreshAsync();
-            var homeAmort  = await costService.GetAmortizedMainCostDataAsync();
-            mainRows += homeResult.Main; rgRows += homeResult.Rg; tagRows += homeResult.Tag; amortRows += homeAmort.Count;
+                var homeResult = await costService.RefreshAsync();
+                var homeAmort  = await costService.GetAmortizedMainCostDataAsync();
+                mainRows += homeResult.Main; rgRows += homeResult.Rg; tagRows += homeResult.Tag; amortRows += homeAmort.Count;
+            }
         }
 
         // ── Customer tenants: live Cost Management Query API ─────────────────────────
@@ -211,33 +208,28 @@ try
 
             // Publish the customer's scope: CostFact writes are stamped with this CustomerId and
             // (service-principal mode) AzureTokenService acquires a per-tenant GDAP token.
-            scopeAccessor.Current = new TenantScope
+            using (collectionContextAccessor.Push(new CostCollectionContext(new TenantScope
             {
                 IsUnscoped  = false,
                 IsPartner   = false,
                 CustomerIds = [customer.Id],
                 TenantId    = customer.TenantId
-            };
+            }, subs)))
+            {
+                subscriptionCount += subs.Count;
 
-            // Restrict API queries to this customer's subscriptions.
-            costOptions.SubscriptionIds.Clear();
-            costOptions.SubscriptionIds.AddRange(subs);
-            if (costService is BlobCostManagementService blobMt)
-                blobMt.SubscriptionFilter = new HashSet<string>(subs, StringComparer.OrdinalIgnoreCase);
+                logger.LogInformation(
+                    "CostCollector[{CorrelationId}]: collecting customer {Customer} ({Subs} subscription(s)) via live Query API.",
+                    correlationId, customer.DisplayName, subs.Count);
 
-            subscriptionCount += subs.Count;
-
-            logger.LogInformation(
-                "CostCollector[{CorrelationId}]: collecting customer {Customer} ({Subs} subscription(s)) via live Query API.",
-                correlationId, customer.DisplayName, subs.Count);
-
-            // Live pull — exports for this customer live in their own subscription (unreadable),
-            // so bypass blob parsing and query the Cost Management API with the per-tenant token.
-            var result = costService is BlobCostManagementService blobApi
-                ? await blobApi.RefreshFromApiAsync()
-                : await costService.RefreshAsync();
-            var amort  = await costService.GetAmortizedMainCostDataAsync();
-            mainRows += result.Main; rgRows += result.Rg; tagRows += result.Tag; amortRows += amort.Count;
+                // Live pull — exports for this customer live in their own subscription (unreadable),
+                // so bypass blob parsing and query the Cost Management API with the per-tenant token.
+                var result = costService is BlobCostManagementService blobApi
+                    ? await blobApi.RefreshFromApiAsync()
+                    : await costService.RefreshAsync();
+                var amort  = await costService.GetAmortizedMainCostDataAsync();
+                mainRows += result.Main; rgRows += result.Rg; tagRows += result.Tag; amortRows += amort.Count;
+            }
         }
 
         // Refresh the partner-aggregate (mt_partner:) cache from SQL. Collection above only writes
@@ -250,14 +242,13 @@ try
         {
             try
             {
-                blobAgg.SubscriptionFilter = null;
-                scopeAccessor.Current = new TenantScope
+                using var context = collectionContextAccessor.Push(new CostCollectionContext(new TenantScope
                 {
                     IsUnscoped  = false,
                     IsPartner   = true,
                     CustomerIds = allCustomers.Select(c => c.Id).ToList(),
                     TenantId    = costOptions.MultiTenancy.HomeTenantId
-                };
+                }));
                 await blobAgg.RefreshScopedCacheFromStoreAsync();
                 logger.LogInformation(
                     "CostCollector[{CorrelationId}]: refreshed partner-aggregate cache for {Count} customer(s).",
@@ -270,43 +261,41 @@ try
                     correlationId);
             }
         }
-
-        scopeAccessor.Current = TenantScope.Unscoped;
     }
     else
     {
         // Single-tenant path: optional per-subscription partitioning across executions.
+        var collectionSubscriptions = costOptions.SubscriptionIds;
         if (partitionCount > 1)
         {
             var all = costOptions.SubscriptionIds
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var subset = all.Where((_, i) => i % partitionCount == partitionIndex).ToList();
-
-            costOptions.SubscriptionIds.Clear();
-            costOptions.SubscriptionIds.AddRange(subset);
-
-            if (costService is BlobCostManagementService blob)
-                blob.SubscriptionFilter = new HashSet<string>(subset, StringComparer.OrdinalIgnoreCase);
+            collectionSubscriptions = all.Where((_, i) => i % partitionCount == partitionIndex).ToList();
 
             logger.LogInformation(
                 "CostCollector[{CorrelationId}]: partition {Index}/{Count} handling {Subset} of {Total} subscription(s).",
-                correlationId, partitionIndex, partitionCount, subset.Count, all.Count);
+                correlationId, partitionIndex, partitionCount, collectionSubscriptions.Count, all.Count);
         }
 
-        subscriptionCount = costOptions.SubscriptionIds.Count;
+        using (collectionContextAccessor.Push(new CostCollectionContext(
+            TenantScope.Unscoped,
+            partitionCount > 1 ? collectionSubscriptions : null)))
+        {
+            subscriptionCount = collectionSubscriptions.Count;
 
-        logger.LogInformation(
-            "CostCollector[{CorrelationId}]: starting {Trigger} collection for {SubCount} subscription(s) on replica {Replica}.",
-            correlationId, trigger, subscriptionCount, replicaName);
+            logger.LogInformation(
+                "CostCollector[{CorrelationId}]: starting {Trigger} collection for {SubCount} subscription(s) on replica {Replica}.",
+                correlationId, trigger, subscriptionCount, replicaName);
 
-        // RefreshAsync re-parses the export CSVs (the source feed) and, when the SQL data platform
-        // is enabled, upserts the aggregated rows into CostFact before warming the shared Redis cache.
-        // Amortized data is API-only (exports use ActualCost), so it is fetched separately.
-        var result = await costService.RefreshAsync();
-        var amort  = await costService.GetAmortizedMainCostDataAsync();
-        mainRows += result.Main; rgRows += result.Rg; tagRows += result.Tag; amortRows += amort.Count;
+            // RefreshAsync re-parses the export CSVs (the source feed) and, when the SQL data platform
+            // is enabled, upserts the aggregated rows into CostFact before warming the shared Redis cache.
+            // Amortized data is API-only (exports use ActualCost), so it is fetched separately.
+            var result = await costService.RefreshAsync();
+            var amort  = await costService.GetAmortizedMainCostDataAsync();
+            mainRows += result.Main; rgRows += result.Rg; tagRows += result.Tag; amortRows += amort.Count;
+        }
     }
 
     auditRecord.Status = "Success";

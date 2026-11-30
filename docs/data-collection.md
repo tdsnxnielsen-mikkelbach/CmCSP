@@ -50,6 +50,10 @@ Do not equate increasing job replica parallelism with configuring partition inde
 
 The SQL natural key contains `SubscriptionId`, allowing disjoint subscription
 upserts without collision. Preserve this invariant when changing partitioning.
+Each run carries an immutable per-async-flow tenant scope and subscription set;
+the singleton cost services do not mutate shared subscription options or filters.
+Query API pacing is serialized per subscription within one process only. Do not
+scale Query API collection across processes until a shared rate limiter is added.
 
 ## Multi-tenant collection
 
