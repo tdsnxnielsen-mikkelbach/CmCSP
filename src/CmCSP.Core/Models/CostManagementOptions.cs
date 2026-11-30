@@ -7,6 +7,8 @@ public class CostManagementOptions
     public string TenantId { get; set; } = string.Empty;
     public string ClientId { get; set; } = string.Empty;
     public string ClientSecret { get; set; } = string.Empty;
+    /// <summary>Use the selected user-assigned identity to exchange tokens for the Entra app.</summary>
+    public bool UseManagedIdentityFederation { get; set; }
 
     /// <summary>All subscription IDs the service principal has Cost Management Reader access to.</summary>
     public List<string> SubscriptionIds { get; set; } = [];
@@ -63,16 +65,10 @@ public class CostManagementOptions
 
         /// <summary>
         /// Full URI of the storage account, e.g. https://&lt;account&gt;.blob.core.windows.net
-        /// Used with DefaultAzureCredential (recommended for production / managed identity).
-        /// Leave empty and set ConnectionString instead for local development without az login.
+        /// Used with the shared workload credential (managed identity in production).
+        /// Local development uses Azure CLI or Visual Studio sign-in for this URI.
         /// </summary>
         public string StorageAccountUri { get; set; } = string.Empty;
-
-        /// <summary>
-        /// Storage connection string. Only used when StorageAccountUri is empty.
-        /// Use dotnet user-secrets or an environment variable — never commit this.
-        /// </summary>
-        public string ConnectionString { get; set; } = string.Empty;
 
         /// <summary>Name of the blob container that receives the export files.</summary>
         public string ContainerName { get; set; } = "cost-exports";
@@ -98,7 +94,7 @@ public class CostManagementOptions
     /// Small payloads (≤ 64 KB serialised) go to Azure Table Storage.
     /// Large payloads (> 64 KB) are stored in Blob Storage under the CacheContainerName container.
     /// This allows multiple Container App replicas to share the same cache and survive restarts.
-    /// Uses DefaultAzureCredential – the Container App managed identity needs
+    /// The Container App managed identity needs
     /// 'Storage Table Data Contributor' and 'Storage Blob Data Contributor' on the storage account.
     /// </summary>
     public AzureCacheOptions AzureCache { get; set; } = new();
@@ -116,7 +112,7 @@ public class CostManagementOptions
     /// <summary>
     /// When Enabled = true, cost data is cached in Azure Managed Redis (shared across replicas
     /// and jobs) instead of Azure Table/Blob storage. Takes precedence over <see cref="AzureCache"/>.
-    /// Authenticates with DefaultAzureCredential (no access keys) — the managed identity needs a
+    /// Authenticates with the shared workload credential (no access keys) — the managed identity needs a
     /// Redis data-access policy assignment. The in-process IMemoryCache stays as the L1 tier.
     /// </summary>
     public RedisCacheOptions Redis { get; set; } = new();

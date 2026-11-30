@@ -52,6 +52,9 @@
     },
     "homeTenantId": {
       "value": "${HOME_TENANT_ID=}"
+    },
+    "useManagedIdentityFederation": {
+      "value": "${USE_MANAGED_IDENTITY_FEDERATION=false}"
     }
   }
 }

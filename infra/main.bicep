@@ -106,6 +106,9 @@ this is the partner (sees all customers); any other tid must match a registered 
 Leave empty to default to the configured AzureCostManagement:TenantId.''')
 param homeTenantId string = ''
 
+@description('Enable federated managed-identity credentials for ARM/Graph API calls. Requires the app registration to trust both workload UAMIs.')
+param useManagedIdentityFederation bool = false
+
 @description('Tags applied to every resource.')
 param tags object = {
   project: 'cmcsp'
@@ -149,6 +152,7 @@ module app './modules/app.bicep' = {
     collectorPartitionCount: collectorPartitionCount
     multiTenancyEnabled: multiTenancyEnabled
     homeTenantId: homeTenantId
+    useManagedIdentityFederation: useManagedIdentityFederation
   }
 }
 
@@ -200,13 +204,15 @@ module data './modules/data.bicep' = if (deployDataPlatform) {
 
 var rbacAdminRoleId = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168' // Role Based Access Control Administrator
 var costMgmtContributorRoleId = '434105ed-43f6-45c7-a02f-909b2ba83430'
+// Azure does not allow reassignment of a role-assignment name to a different principal.
+var workloadAssignmentSeed = 'workload-uami'
 
 // Condition: permit roleAssignments write/delete ONLY when the role being assigned is
 // Cost Management Contributor. All other assignment attempts by this MI are denied.
 var rbacAdminCondition = '((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${costMgmtContributorRoleId}})) AND ((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/delete\'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${costMgmtContributorRoleId}}))'
 
 resource miRbacAdmin 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantMiRbacAdminOnSubscription) {
-  name: guid(subscription().id, appName, rbacAdminRoleId)
+  name: guid(subscription().id, appName, workloadAssignmentSeed, rbacAdminRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rbacAdminRoleId)
     principalId: app.outputs.containerAppPrincipalId
@@ -225,7 +231,7 @@ resource miRbacAdmin 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (
 var readerRoleId = 'acdd72a7-3385-48ef-bd42-f606fba81ae7' // Reader (built-in)
 
 resource appReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantReaderOnSubscription) {
-  name: guid(subscription().id, appName, 'app', readerRoleId)
+  name: guid(subscription().id, appName, 'app', workloadAssignmentSeed, readerRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', readerRoleId)
     principalId: app.outputs.containerAppPrincipalId
@@ -234,7 +240,7 @@ resource appReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (gr
 }
 
 resource collectReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantReaderOnSubscription) {
-  name: guid(subscription().id, appName, 'collect', readerRoleId)
+  name: guid(subscription().id, appName, 'collect', workloadAssignmentSeed, readerRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', readerRoleId)
     principalId: app.outputs.collectJobPrincipalId
@@ -252,7 +258,7 @@ var securityReaderRoleId = '39bc4728-0917-49c7-9d2c-d95423bc2eb4' // Security Re
 var carbonReaderRoleId   = 'fa0d39e6-28e5-40cf-8521-1eb320653a4c' // Carbon Optimization Reader (built-in)
 
 resource appSecurityReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantSecurityCarbonRolesOnSubscription) {
-  name: guid(subscription().id, appName, 'app', securityReaderRoleId)
+  name: guid(subscription().id, appName, 'app', workloadAssignmentSeed, securityReaderRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', securityReaderRoleId)
     principalId: app.outputs.containerAppPrincipalId
@@ -261,7 +267,7 @@ resource appSecurityReader 'Microsoft.Authorization/roleAssignments@2022-04-01' 
 }
 
 resource collectSecurityReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantSecurityCarbonRolesOnSubscription) {
-  name: guid(subscription().id, appName, 'collect', securityReaderRoleId)
+  name: guid(subscription().id, appName, 'collect', workloadAssignmentSeed, securityReaderRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', securityReaderRoleId)
     principalId: app.outputs.collectJobPrincipalId
@@ -270,7 +276,7 @@ resource collectSecurityReader 'Microsoft.Authorization/roleAssignments@2022-04-
 }
 
 resource appCarbonReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantSecurityCarbonRolesOnSubscription) {
-  name: guid(subscription().id, appName, 'app', carbonReaderRoleId)
+  name: guid(subscription().id, appName, 'app', workloadAssignmentSeed, carbonReaderRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', carbonReaderRoleId)
     principalId: app.outputs.containerAppPrincipalId
@@ -279,7 +285,7 @@ resource appCarbonReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
 }
 
 resource collectCarbonReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantSecurityCarbonRolesOnSubscription) {
-  name: guid(subscription().id, appName, 'collect', carbonReaderRoleId)
+  name: guid(subscription().id, appName, 'collect', workloadAssignmentSeed, carbonReaderRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', carbonReaderRoleId)
     principalId: app.outputs.collectJobPrincipalId
@@ -305,7 +311,13 @@ output EXPORT_CONTAINER_NAME string = storage.outputs.exportContainerName
 
 output CONTAINER_APP_NAME string = appName
 output CONTAINER_APP_FQDN string = app.outputs.containerAppFqdn
+output WEB_IDENTITY_PRINCIPAL_ID string = app.outputs.containerAppPrincipalId
+output WEB_IDENTITY_CLIENT_ID string = app.outputs.containerAppClientId
+output WEB_IDENTITY_RESOURCE_ID string = app.outputs.containerAppIdentityResourceId
 output COLLECT_JOB_NAME string = app.outputs.collectJobName
+output COLLECT_IDENTITY_PRINCIPAL_ID string = app.outputs.collectJobPrincipalId
+output COLLECT_IDENTITY_CLIENT_ID string = app.outputs.collectJobClientId
+output COLLECT_IDENTITY_RESOURCE_ID string = app.outputs.collectJobIdentityResourceId
 
 // ── Phase 4 data-platform outputs (empty unless deployDataPlatform = true) ──────
 output DATA_PLATFORM_ENABLED bool = deployDataPlatform

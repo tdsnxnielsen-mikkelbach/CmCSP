@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Azure.Identity;
+using Azure.Core;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using CmCSP.Data;
@@ -24,12 +24,13 @@ namespace CmCSP.Services;
 /// merged with replacement, so the latest export always wins for each natural key — no
 /// double-counting. The run is idempotent: re-running upserts the same rows.
 ///
-/// Authentication: DefaultAzureCredential (managed identity in Azure, az login locally) for
-/// blob reads; the SQL <see cref="CmcspDbContext"/> uses managed-identity token auth.
+/// Blob reads use the shared workload credential when a storage URI is configured.
+/// The SQL <see cref="CmcspDbContext"/> uses its connection string's authentication mode.
 /// </summary>
 public sealed class CostBackfillService(
     CmcspDbContext db,
     CostManagementOptions options,
+    TokenCredential credential,
     ILogger<CostBackfillService> logger)
 {
     // ── Azure Cost Management export CSV column names (case-insensitive lookup) ──
@@ -288,16 +289,12 @@ public sealed class CostBackfillService(
         if (!string.IsNullOrWhiteSpace(opts.StorageAccountUri))
         {
             var uri = new Uri($"{opts.StorageAccountUri.TrimEnd('/')}/{opts.ContainerName}");
-            logger.LogInformation("CostBackfill: connecting to blob storage via DefaultAzureCredential: {Uri}", uri);
-            return new BlobContainerClient(uri, new DefaultAzureCredential());
+            logger.LogInformation("CostBackfill: connecting to blob storage with an Entra token: {Uri}", uri);
+            return new BlobContainerClient(uri, credential);
         }
 
-        if (!string.IsNullOrWhiteSpace(opts.ConnectionString))
-            return new BlobContainerClient(opts.ConnectionString, opts.ContainerName);
-
         throw new InvalidOperationException(
-            "ExportBlob is not configured. Set AzureCostManagement:ExportBlob:StorageAccountUri (preferred) " +
-            "or AzureCostManagement:ExportBlob:ConnectionString.");
+            "ExportBlob is not configured. Set AzureCostManagement:ExportBlob:StorageAccountUri.");
     }
 
     private decimal NormaliseCurrency(decimal cost, string fromCurrency)

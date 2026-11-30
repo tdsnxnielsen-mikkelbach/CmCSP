@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Azure.Identity;
+using Azure.Core;
 using Microsoft.Azure.StackExchangeRedis;
 using Microsoft.Extensions.Caching.Memory;
 using StackExchange.Redis;
@@ -16,7 +16,7 @@ namespace CmCSP.Services;
 ///   • L1 — <see cref="IMemoryCache"/> (per-replica, checked first).
 ///   • L2 — Azure Managed Redis (shared across replicas + jobs).
 ///
-/// Authentication: DefaultAzureCredential via the Microsoft.Azure.StackExchangeRedis
+/// Authentication: the shared workload credential via the Microsoft.Azure.StackExchangeRedis
 /// extension — no access keys. The managed identity needs a Redis data-access policy.
 /// If the connection cannot be established the service degrades to in-memory only
 /// (<see cref="IsAzureEnabled"/> = false), mirroring the storage cache's failure mode.
@@ -37,6 +37,7 @@ public sealed class RedisCacheService : ICacheService, IDisposable
     public RedisCacheService(
         IMemoryCache memory,
         CostManagementOptions options,
+        TokenCredential credential,
         ILogger<RedisCacheService> logger)
     {
         _memory = memory;
@@ -60,7 +61,7 @@ public sealed class RedisCacheService : ICacheService, IDisposable
 
             // Entra (managed identity) auth — no access keys.
             configOptions
-                .ConfigureForAzureWithTokenCredentialAsync(new DefaultAzureCredential())
+                .ConfigureForAzureWithTokenCredentialAsync(credential)
                 .GetAwaiter().GetResult();
 
             _redis = ConnectionMultiplexer.Connect(configOptions);

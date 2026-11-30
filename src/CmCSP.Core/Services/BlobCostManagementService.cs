@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Collections.Concurrent;
-using Azure.Identity;
+using Azure.Core;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Microsoft.EntityFrameworkCore;
@@ -29,10 +29,8 @@ namespace CmCSP.Services;
 ///     (by Service, by ResourceGroup, by Tag), then all three caches are populated at once.
 ///  4. Subsequent requests within the TTL are pure in-memory cache hits.
 ///
-/// Authentication:
-///  • If StorageAccountUri is set: uses DefaultAzureCredential
-///    (works with az login locally, Managed Identity / Workload Identity on Azure).
-///  • If only ConnectionString is set: uses that (useful for local dev without az login).
+/// Authentication uses the shared workload credential; local development can use Azure CLI
+/// or Visual Studio sign-in without a storage connection string.
 ///
 /// Setup: Deploy bicep/main.bicep + bicep/export-sub.bicep and set
 ///        AzureCostManagement:ExportBlob:Enabled = true.
@@ -74,6 +72,7 @@ public sealed class BlobCostManagementService : ICostManagementService
 
     private readonly ICacheService             _cache;
     private readonly CostManagementOptions               _options;
+    private readonly TokenCredential                     _credential;
     private readonly DataLoadingStateService             _loadingState;
     private readonly ILogger<BlobCostManagementService>  _logger;
     private readonly CostManagementService?              _apiService;
@@ -85,6 +84,7 @@ public sealed class BlobCostManagementService : ICostManagementService
     public BlobCostManagementService(
         ICacheService             cache,
         CostManagementOptions                options,
+        TokenCredential                      credential,
         DataLoadingStateService              loadingState,
         ILogger<BlobCostManagementService>   logger,
         CostManagementService?               apiService = null,
@@ -95,6 +95,7 @@ public sealed class BlobCostManagementService : ICostManagementService
     {
         _cache        = cache;
         _options      = options;
+        _credential   = credential;
         _loadingState = loadingState;
         _logger       = logger;
         _apiService   = apiService;
@@ -949,22 +950,13 @@ public sealed class BlobCostManagementService : ICostManagementService
         {
             var uri = new Uri($"{opts.StorageAccountUri.TrimEnd('/')}/{opts.ContainerName}");
             _logger.LogInformation(
-                "Connecting to blob storage via DefaultAzureCredential: {Uri}", uri);
-            return new BlobContainerClient(uri, new DefaultAzureCredential());
-        }
-
-        if (!string.IsNullOrWhiteSpace(opts.ConnectionString))
-        {
-            _logger.LogInformation(
-                "Connecting to blob storage via connection string (container: {Container}).",
-                opts.ContainerName);
-            return new BlobContainerClient(opts.ConnectionString, opts.ContainerName);
+                "Connecting to blob storage with an Entra token: {Uri}", uri);
+            return new BlobContainerClient(uri, _credential);
         }
 
         throw new InvalidOperationException(
-            "ExportBlob is enabled but neither StorageAccountUri nor ConnectionString is configured. " +
-            "Set AzureCostManagement:ExportBlob:StorageAccountUri (preferred) or " +
-            "AzureCostManagement:ExportBlob:ConnectionString.");
+            "ExportBlob is enabled but StorageAccountUri is not configured. " +
+            "Set AzureCostManagement:ExportBlob:StorageAccountUri.");
     }
 
     private decimal NormaliseCurrency(decimal cost, string fromCurrency)

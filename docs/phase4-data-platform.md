@@ -33,7 +33,8 @@ and currency. Preserve subscription disambiguation and idempotent upsert behavio
 
 `AzureCostManagement:Redis:Enabled=true` selects `RedisCacheService`.
 It wraps `IMemoryCache` with Managed Redis and native TTL eviction. Redis
-authentication uses `DefaultAzureCredential` and the Azure Redis token extension.
+authentication uses the [shared workload credential](azure-roles.md#managed-data-platform)
+and the Azure Redis token extension.
 TLS port defaults to 10000.
 
 Otherwise `AzureStorageCacheService` supplies memory L1 and optional Table/Blob L2.

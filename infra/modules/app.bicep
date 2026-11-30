@@ -1,6 +1,6 @@
 // CmCSP – Application infrastructure (resource group scope)
 // Creates: Storage Account, Container Registry, Key Vault, Log Analytics, Container Apps Environment,
-//          Container App (with SystemAssigned managed identity).
+//          Container App and collector job with dedicated user-assigned identities.
 //
 // All resources share a single resource group (rg-cmcsp-app).
 // Storage concerns (export + cache) are also deployed here via main.bicep.
@@ -50,6 +50,9 @@ param multiTenancyEnabled bool = false
 
 @description('Phase 9: the CSP\'s own (home) Entra tenant GUID. A user whose token tid matches this is the partner. Leave empty to default to AzureCostManagement:TenantId.')
 param homeTenantId string = ''
+
+@description('Enable federated managed-identity credentials for ARM/Graph API calls. Requires a federated credential on the Entra app for both workload identities.')
+param useManagedIdentityFederation bool = false
 
 @description('Tags to apply to all resources.')
 param tags object = {}
@@ -109,6 +112,18 @@ resource acrPullUamiRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
   }
 }
 
+resource webIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'id-${appName}-web'
+  location: location
+  tags: tags
+}
+
+resource collectIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'id-${appName}-collect'
+  location: location
+  tags: tags
+}
+
 // ── Key Vault ────────────────────────────────────────────────────────────────
 // Stores secrets referenced as environment variables by the Container App.
 // The Container App managed identity is granted 'Key Vault Secrets User'.
@@ -151,17 +166,19 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   location: location
   tags: union(tags, empty(azdServiceName) ? {} : { 'azd-service-name': azdServiceName })
   identity: {
-    // SystemAssigned: used at runtime for Key Vault + storage + ARM calls.
-    // UserAssigned (acrPullIdentity): used only to pull the image from ACR.
-    type: 'SystemAssigned, UserAssigned'
+    // The dedicated workload identity handles runtime access; ACR pulls use their separate identity.
+    type: 'UserAssigned'
     userAssignedIdentities: {
       '${acrPullIdentity.id}': {}
+      '${webIdentity.id}': {}
     }
   }
   // Ensure the pull identity already holds AcrPull before the first revision is
   // provisioned, otherwise registry validation hangs until it times out.
   dependsOn: [
     acrPullUamiRole
+    kvSecretsRole
+    kvSecretsOfficerRole
   ]
   properties: {
     managedEnvironmentId: caEnv.id
@@ -182,16 +199,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
           identity: acrPullIdentity.id
         }
       ]
-      secrets: [
-        // ClientSecret is stored in Key Vault and fetched at runtime via the
-        // Container App's SystemAssigned managed identity (kvSecretsRole below).
-        // The Key Vault secret is created by the azd postprovision hook before this is used.
-        {
-          name: 'client-secret'
-          keyVaultUrl: '${kv.properties.vaultUri}secrets/CmCSP--ClientSecret'
-          identity: 'system'
-        }
-      ]
+      // The postprovision hook wires the Key Vault reference after seeding the secret.
     }
     template: {
       containers: [
@@ -213,6 +221,10 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
               value: kv.properties.vaultUri
             }
             {
+              name: 'AZURE_CLIENT_ID'
+              value: webIdentity.properties.clientId
+            }
+            {
               name: 'ASPNETCORE_ENVIRONMENT'
               value: 'Production'
             }
@@ -231,8 +243,8 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
               value: '' // set via az containerapp update (postprovision hook)
             }
             {
-              name: 'AzureCostManagement__ClientSecret'
-              secretRef: 'client-secret'
+              name: 'AzureCostManagement__UseManagedIdentityFederation'
+              value: '${useManagedIdentityFederation}'
             }
             // ── Blob Export mode ────────────────────────────────────────────
             {
@@ -345,31 +357,31 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   }
 }
 
-// ── Role: Container App MI → Key Vault Secrets User ─────────────────────────
+// ── Role: Container App UAMI → Key Vault Secrets User ────────────────────────
 
 var kvSecretsUserRoleId = '4633458b-17de-408a-b874-0445c86b69e6'
 
 resource kvSecretsRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(kv.id, containerApp.id, kvSecretsUserRoleId)
+  name: guid(kv.id, webIdentity.id, kvSecretsUserRoleId)
   scope: kv
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', kvSecretsUserRoleId)
-    principalId: containerApp.identity.principalId
+    principalId: webIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
 }
 
-// ── Role: Container App MI → Key Vault Secrets Officer (write secrets) ───────
+// ── Role: Container App UAMI → Key Vault Secrets Officer (write secrets) ────
 // Required so the app can persist user-added subscription IDs to Key Vault.
 
 var kvSecretsOfficerRoleId = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 
 resource kvSecretsOfficerRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(kv.id, containerApp.id, kvSecretsOfficerRoleId)
+  name: guid(kv.id, webIdentity.id, kvSecretsOfficerRoleId)
   scope: kv
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', kvSecretsOfficerRoleId)
-    principalId: containerApp.identity.principalId
+    principalId: webIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
 }
@@ -383,22 +395,23 @@ resource kvSecretsOfficerRole 'Microsoft.Authorization/roleAssignments@2022-04-0
 //                (granted via collectJobOperatorAssignment below).
 // A Schedule-triggered job can still be started manually via the start API, so a single
 // job resource serves both paths. Runtime storage/Key Vault access uses its own
-// SystemAssigned identity (storage roles granted in main.bicep, KV role below).
+// user-assigned identity (storage roles granted in main.bicep, KV role below).
 
 resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
   name: '${appName}-collect'
   location: location
   tags: tags
   identity: {
-    // SystemAssigned: runtime access to storage (cache + audit), Key Vault and Cost Management.
-    // UserAssigned (acrPullIdentity): used only to pull the image from ACR.
-    type: 'SystemAssigned, UserAssigned'
+    // The dedicated workload identity handles runtime access; ACR pulls use their separate identity.
+    type: 'UserAssigned'
     userAssignedIdentities: {
       '${acrPullIdentity.id}': {}
+      '${collectIdentity.id}': {}
     }
   }
   dependsOn: [
     acrPullUamiRole
+    collectJobKvSecretsRole
   ]
   properties: {
     environmentId: caEnv.id
@@ -429,15 +442,7 @@ resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
           identity: acrPullIdentity.id
         }
       ]
-      secrets: [
-        // ClientSecret fetched from Key Vault via the job's SystemAssigned identity
-        // (collectJobKvSecretsRole below). Used for the Cost Management Query API fallback.
-        {
-          name: 'client-secret'
-          keyVaultUrl: '${kv.properties.vaultUri}secrets/CmCSP--ClientSecret'
-          identity: 'system'
-        }
-      ]
+      // The postprovision hook wires the Key Vault reference after seeding the secret.
     }
     template: {
       containers: [
@@ -452,6 +457,10 @@ resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
             {
               name: 'KeyVaultUri'
               value: kv.properties.vaultUri
+            }
+            {
+              name: 'AZURE_CLIENT_ID'
+              value: collectIdentity.properties.clientId
             }
             {
               name: 'ASPNETCORE_ENVIRONMENT'
@@ -478,8 +487,8 @@ resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
               value: '' // set via az containerapp job update (postprovision hook)
             }
             {
-              name: 'AzureCostManagement__ClientSecret'
-              secretRef: 'client-secret'
+              name: 'AzureCostManagement__UseManagedIdentityFederation'
+              value: '${useManagedIdentityFederation}'
             }
             // ── Blob Export mode ────────────────────────────────────────────
             {
@@ -536,14 +545,14 @@ resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
   }
 }
 
-// ── Role: Collect Job MI → Key Vault Secrets User ───────────────────────────
+// ── Role: Collect Job UAMI → Key Vault Secrets User ──────────────────────────
 
 resource collectJobKvSecretsRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(kv.id, collectJob.id, kvSecretsUserRoleId)
+  name: guid(kv.id, collectIdentity.id, kvSecretsUserRoleId)
   scope: kv
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', kvSecretsUserRoleId)
-    principalId: collectJob.identity.principalId
+    principalId: collectIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
 }
@@ -577,11 +586,11 @@ resource collectJobOperatorRole 'Microsoft.Authorization/roleDefinitions@2022-04
 }
 
 resource collectJobOperatorAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(collectJob.id, containerApp.id, collectJobOperatorRole.id)
+  name: guid(collectJob.id, webIdentity.id, collectJobOperatorRole.id)
   scope: collectJob
   properties: {
     roleDefinitionId: collectJobOperatorRole.id
-    principalId: containerApp.identity.principalId
+    principalId: webIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
 }
@@ -590,9 +599,13 @@ resource collectJobOperatorAssignment 'Microsoft.Authorization/roleAssignments@2
 
 output containerAppFqdn string = containerApp.properties.configuration.ingress.fqdn
 output containerAppName string = containerApp.name
-output containerAppPrincipalId string = containerApp.identity.principalId
+output containerAppPrincipalId string = webIdentity.properties.principalId
+output containerAppClientId string = webIdentity.properties.clientId
+output containerAppIdentityResourceId string = webIdentity.id
 output collectJobName string = collectJob.name
-output collectJobPrincipalId string = collectJob.identity.principalId
+output collectJobPrincipalId string = collectIdentity.properties.principalId
+output collectJobClientId string = collectIdentity.properties.clientId
+output collectJobIdentityResourceId string = collectIdentity.id
 output acrLoginServer string = acr.properties.loginServer
 output keyVaultUri string = kv.properties.vaultUri
 output logAnalyticsWorkspaceId string = logAnalytics.id

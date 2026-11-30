@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Azure.Core;
-using Azure.Identity;
 
 namespace CmCSP.Services;
 
@@ -12,7 +11,7 @@ namespace CmCSP.Services;
 /// button) and reports its execution status, so users can refresh figures without
 /// waiting for the nightly schedule.
 ///
-/// Uses the Container App's managed identity (DefaultAzureCredential) to call the ARM
+/// Uses the Container App's managed identity to call the ARM
 /// <c>Microsoft.App/jobs/start</c> action and to list job executions. The custom
 /// "Collect Job Operator" role (assigned in bicep/app.bicep) scopes that identity to
 /// exactly start + read on the collect job.
@@ -33,7 +32,7 @@ public sealed class JobControlService
 
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<JobControlService> _logger;
-    private readonly TokenCredential _credential = new DefaultAzureCredential();
+    private readonly TokenCredential _credential;
 
     private readonly string? _subscriptionId;
     private readonly string? _resourceGroup;
@@ -43,9 +42,11 @@ public sealed class JobControlService
     public JobControlService(
         IConfiguration configuration,
         IHttpClientFactory httpFactory,
+        TokenCredential credential,
         ILogger<JobControlService> logger)
     {
         _httpFactory = httpFactory;
+        _credential = credential;
         _logger = logger;
         _subscriptionId = configuration["CollectorJob:SubscriptionId"];
         _resourceGroup = configuration["CollectorJob:ResourceGroup"];

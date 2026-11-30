@@ -15,15 +15,15 @@
 //     --template-file infra/modules/reader-sub.bicep \
 //     --parameters appPrincipalId=<containerAppPrincipalId> collectPrincipalId=<collectJobPrincipalId>
 //
-// The principal IDs are surfaced by main.bicep / the postprovision hook (the Container App and
-// collector job system-assigned identities). Pass an empty string to skip either assignment.
+// The principal IDs are surfaced by main.bicep (the Container App and collector user-assigned
+// identities). Pass an empty string to skip either assignment.
 
 targetScope = 'subscription'
 
-@description('Object (principal) ID of the Container App system-assigned managed identity. Empty to skip.')
+@description('Object (principal) ID of the Container App user-assigned managed identity. Empty to skip.')
 param appPrincipalId string = ''
 
-@description('Object (principal) ID of the collector job system-assigned managed identity. Empty to skip.')
+@description('Object (principal) ID of the collector job user-assigned managed identity. Empty to skip.')
 param collectPrincipalId string = ''
 
 @description('Stable name discriminator so repeat deployments produce deterministic assignment names.')
@@ -32,7 +32,7 @@ param nameSeed string = 'cmcsp'
 var readerRoleId = 'acdd72a7-3385-48ef-bd42-f606fba81ae7' // Reader (built-in)
 
 resource appReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(appPrincipalId)) {
-  name: guid(subscription().id, nameSeed, 'app', readerRoleId)
+  name: guid(subscription().id, nameSeed, 'app', appPrincipalId, readerRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', readerRoleId)
     principalId: appPrincipalId
@@ -41,7 +41,7 @@ resource appReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!e
 }
 
 resource collectReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(collectPrincipalId)) {
-  name: guid(subscription().id, nameSeed, 'collect', readerRoleId)
+  name: guid(subscription().id, nameSeed, 'collect', collectPrincipalId, readerRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', readerRoleId)
     principalId: collectPrincipalId

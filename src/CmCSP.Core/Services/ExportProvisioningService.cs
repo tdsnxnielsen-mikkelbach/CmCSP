@@ -1,7 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Azure.Core;
-using Azure.Identity;
 using CmCSP.Models;
 
 namespace CmCSP.Services;
@@ -48,7 +47,7 @@ public sealed record ExportPathStatus(
 ///      — authenticated as the Entra App SP (AzureTokenService); finds an export targeting the
 ///        configured storage account (requires Cost Management Reader on the subscription).
 ///   2. PUT  {storageAccountResourceId}/providers/Microsoft.Authorization/roleAssignments/{guid}
-///      — authenticated as the Container App MI (DefaultAzureCredential); requires
+///      — authenticated as the Container App managed identity; requires
 ///        User Access Administrator on the storage account (one-time Bicep role assignment).
 ///
 /// Exports are NOT created here: Azure Cost Management denies all service principals
@@ -66,7 +65,7 @@ public sealed class ExportProvisioningService
     private const string RoleAssignmentsApiVersion    = "2022-04-01";
 
     private readonly AzureTokenService                  _spTokenService;
-    private readonly DefaultAzureCredential             _miCredential;
+    private readonly TokenCredential                   _miCredential;
     private readonly IHttpClientFactory                 _httpFactory;
     private readonly CostManagementOptions              _options;
     private readonly ILogger<ExportProvisioningService> _logger;
@@ -75,12 +74,13 @@ public sealed class ExportProvisioningService
 
     public ExportProvisioningService(
         AzureTokenService spTokenService,
+        TokenCredential credential,
         IHttpClientFactory httpFactory,
         CostManagementOptions options,
         ILogger<ExportProvisioningService> logger)
     {
         _spTokenService = spTokenService;
-        _miCredential   = new DefaultAzureCredential();
+        _miCredential   = credential;
         _httpFactory    = httpFactory;
         _options        = options;
         _logger         = logger;
@@ -127,9 +127,9 @@ public sealed class ExportProvisioningService
         {
             _logger.LogError(
                 "ExportProvisioning[{CorrelationId}]: aborted for {SubId} — AzureTokenService is running in " +
-                "DefaultAzureCredential (MI) mode, not Service Principal mode. " +
-                "Ensure AzureCostManagement:ClientSecret (or its Key Vault reference) is " +
-                "correctly configured so the Entra App SP is used for export creation.",
+                "managed-identity-only mode, not Entra app service-principal mode. " +
+                "Configure a client secret or managed-identity federation if this app must use " +
+                "its Entra service principal for export provisioning.",
                 correlationId, subscriptionId);
             return new ExportProvisioningResult(false, false, "AzureTokenService is not using service principal mode.");
         }

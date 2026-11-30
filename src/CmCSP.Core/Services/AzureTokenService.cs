@@ -2,6 +2,7 @@ using Azure.Core;
 using Azure.Identity;
 using Microsoft.Identity.Client;
 using System.Text.Json;
+using System.Collections.Concurrent;
 using CmCSP.Models;
 
 namespace CmCSP.Services;
@@ -9,19 +10,16 @@ namespace CmCSP.Services;
 /// <summary>
 /// Acquires OAuth2 bearer tokens for the Azure Management API.
 ///
-/// Two authentication modes:
-///  • ClientSecret set  → MSAL client-credentials flow (service principal).
-///  • ClientSecret null → DefaultAzureCredential (Managed Identity in Azure,
-///                        az login / VS credential locally).  This is the
-///                        preferred path when the app runs as a Container App
-///                        with a SystemAssigned identity.
+/// API authentication uses either a client secret, managed-identity federation, or the shared
+/// workload credential directly. The secret remains available to the web app's OIDC sign-in
+/// until that separate confidential-client flow has its own supported assertion configuration.
 ///
 /// Phase 9 (multi-tenancy): when a per-customer <see cref="TenantScope"/> is ambient and the
 /// service is running in service-principal mode, ARM tokens are acquired against the customer's
 /// own tenant authority (GDAP delegated access). MSAL keeps a per-tenant token cache, so tenants
 /// never share cached tokens. In the single-tenant path the scope is Unscoped and behaviour is
 /// identical to before. Managed-identity mode cannot cross tenants, so it always uses the home
-/// identity regardless of scope.
+/// identity regardless of scope unless managed-identity federation is enabled.
 /// </summary>
 public sealed class AzureTokenService
 {
@@ -31,38 +29,53 @@ public sealed class AzureTokenService
     private static readonly string[]    GraphAzureScopes = ["https://graph.microsoft.com/.default"];
 
     private readonly IConfidentialClientApplication? _app;
-    private readonly TokenCredential?                _credential;
+    private readonly TokenCredential                 _credential;
     private readonly TenantScopeAccessor?            _scopeAccessor;
     private readonly string                          _homeTenantId;
+    private readonly string                          _clientId;
+    private readonly bool                            _useManagedIdentityFederation;
+    private readonly ConcurrentDictionary<string, ClientAssertionCredential> _federatedCredentials =
+        new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// <c>true</c> when using MSAL client-credentials (Entra App SP);
-    /// <c>false</c> when falling back to DefaultAzureCredential (Managed Identity / az login).
+    /// <c>true</c> when using an Entra app service principal, with a client secret or federation;
+    /// <c>false</c> when using the shared workload credential.
     /// Export provisioning requires the SP path — call this before attempting provisioning.
     /// </summary>
-    public bool UsingServicePrincipal => _app is not null;
+    public bool UsingServicePrincipal => _app is not null || _useManagedIdentityFederation;
 
-    public AzureTokenService(CostManagementOptions options, TenantScopeAccessor? scopeAccessor = null)
+    public AzureTokenService(
+        CostManagementOptions options,
+        TokenCredential credential,
+        TenantScopeAccessor? scopeAccessor = null)
     {
+        _credential = credential;
         _scopeAccessor = scopeAccessor;
+        _clientId = options.ClientId;
         _homeTenantId  = string.IsNullOrWhiteSpace(options.MultiTenancy.HomeTenantId)
             ? options.TenantId
             : options.MultiTenancy.HomeTenantId;
+        _useManagedIdentityFederation = options.UseManagedIdentityFederation;
 
-        if (!string.IsNullOrEmpty(options.ClientSecret))
+        if (_useManagedIdentityFederation)
+        {
+            if (string.IsNullOrWhiteSpace(_clientId))
+                throw new InvalidOperationException(
+                    "AzureCostManagement:ClientId is required when managed-identity federation is enabled.");
+            if (!Guid.TryParse(_homeTenantId, out _))
+                throw new InvalidOperationException(
+                    "AzureCostManagement:TenantId or MultiTenancy:HomeTenantId must be a valid tenant ID for managed-identity federation.");
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AZURE_CLIENT_ID")))
+                throw new InvalidOperationException(
+                    "AZURE_CLIENT_ID must select the user-assigned managed identity trusted by the app registration.");
+        }
+        else if (!string.IsNullOrEmpty(options.ClientSecret))
         {
             _app = ConfidentialClientApplicationBuilder
                 .Create(options.ClientId)
                 .WithClientSecret(options.ClientSecret)
                 .WithAuthority(AzureCloudInstance.AzurePublic, options.TenantId)
                 .Build();
-        }
-        else
-        {
-            // No client secret configured – fall back to DefaultAzureCredential.
-            // In Azure Container Apps this uses the SystemAssigned managed identity.
-            // Locally it tries az login / Visual Studio / environment credentials.
-            _credential = new DefaultAzureCredential();
         }
     }
 
@@ -81,6 +94,13 @@ public sealed class AzureTokenService
     /// </summary>
     public async Task<string> GetAccessTokenAsync(string? customerTenantId, CancellationToken ct = default)
     {
+        if (_useManagedIdentityFederation)
+        {
+            var federatedToken = await GetFederatedCredential(customerTenantId).GetTokenAsync(
+                new TokenRequestContext(MsalScopes), ct);
+            return federatedToken.Token;
+        }
+
         if (_app is not null)
         {
             var builder = _app.AcquireTokenForClient(MsalScopes);
@@ -97,11 +117,11 @@ public sealed class AzureTokenService
             return result.AccessToken;
         }
 
-        // Managed-identity / DefaultAzureCredential cannot acquire cross-tenant tokens with a
+        // A managed identity cannot acquire cross-tenant tokens directly with a
         // single identity, so the customer tenant is intentionally ignored here.
-        var token = await _credential!.GetTokenAsync(
+        var workloadToken = await _credential.GetTokenAsync(
             new TokenRequestContext(AzureScopes), ct);
-        return token.Token;
+        return workloadToken.Token;
     }
 
     /// <summary>
@@ -112,15 +132,37 @@ public sealed class AzureTokenService
     /// </summary>
     public async Task<string> GetGraphTokenAsync(CancellationToken ct = default)
     {
+        if (_useManagedIdentityFederation)
+        {
+            var federatedToken = await GetFederatedCredential(_homeTenantId).GetTokenAsync(
+                new TokenRequestContext(GraphMsalScopes), ct);
+            return federatedToken.Token;
+        }
+
         if (_app is not null)
         {
             var result = await _app.AcquireTokenForClient(GraphMsalScopes).ExecuteAsync(ct);
             return result.AccessToken;
         }
 
-        var token = await _credential!.GetTokenAsync(
+        var workloadToken = await _credential.GetTokenAsync(
             new TokenRequestContext(GraphAzureScopes), ct);
-        return token.Token;
+        return workloadToken.Token;
+    }
+
+    private ClientAssertionCredential GetFederatedCredential(string? tenantId)
+    {
+        var targetTenantId = string.IsNullOrWhiteSpace(tenantId) ? _homeTenantId : tenantId;
+        return _federatedCredentials.GetOrAdd(targetTenantId, tenant =>
+            new ClientAssertionCredential(
+                tenant,
+                _clientId,
+                async ct =>
+                {
+                    var assertion = await _credential.GetTokenAsync(
+                        new TokenRequestContext(["api://AzureADTokenExchange/.default"]), ct);
+                    return assertion.Token;
+                }));
     }
 
     /// <summary>
@@ -154,7 +196,7 @@ public sealed class AzureTokenService
     /// </summary>
     public async Task<string?> GetServicePrincipalObjectIdAsync(string? customerTenantId, CancellationToken ct = default)
     {
-        if (_app is null) return null;
+        if (!UsingServicePrincipal) return null;
 
         var token = await GetAccessTokenAsync(customerTenantId, ct);
         var parts = token.Split('.');

@@ -1,5 +1,5 @@
+using Azure.Core;
 using Azure.Data.Tables;
-using Azure.Identity;
 using CmCSP.Data;
 using CmCSP.Models;
 using Microsoft.EntityFrameworkCore;
@@ -23,7 +23,7 @@ namespace CmCSP.Services;
 /// (<see cref="CostManagementOptions.AzureCacheOptions.StorageAccountUri"/>) but a
 /// dedicated table so audit rows never collide with cache entries.
 ///
-/// Authentication: DefaultAzureCredential / managed identity for both back-ends.
+/// Table Storage authentication uses the shared workload credential.
 /// </summary>
 public sealed class CollectionAuditService
 {
@@ -36,6 +36,7 @@ public sealed class CollectionAuditService
 
     public CollectionAuditService(
         CostManagementOptions options,
+        TokenCredential credential,
         ILogger<CollectionAuditService> logger,
         IDbContextFactory<CmcspDbContext>? dbFactory = null)
     {
@@ -56,7 +57,7 @@ public sealed class CollectionAuditService
         {
             // Derive the table endpoint from the (blob) base URI, mirroring AzureStorageCacheService.
             var tableHost = new Uri(uri).Host.Replace(".blob.", ".table.");
-            _table = new TableClient(new Uri($"https://{tableHost}"), TableName, new DefaultAzureCredential());
+            _table = new TableClient(new Uri($"https://{tableHost}"), TableName, credential);
             _table.CreateIfNotExists();
         }
         catch (Exception ex)

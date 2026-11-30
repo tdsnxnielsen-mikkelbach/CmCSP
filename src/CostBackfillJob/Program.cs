@@ -11,11 +11,10 @@
 //
 // Configuration: the same AzureCostManagement__* environment variables the web app and
 // collector use (ExportBlob:StorageAccountUri + ConnectionStrings:Sql), plus KeyVaultUri.
-// Authentication is DefaultAzureCredential (managed identity in Azure, az login locally).
+// Azure SDK authentication uses managed identity in Azure or a local developer identity.
 //
 // Exit codes: 0 = success, 1 = failure (e.g. SQL not configured or blob read error).
 
-using Azure.Identity;
 using CmCSP.Data;
 using CmCSP.Models;
 using CmCSP.Services;
@@ -26,12 +25,14 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 var builder = Host.CreateApplicationBuilder(args);
+var azureCredential = AzureCredentialFactory.Create();
+builder.Services.AddSingleton(azureCredential);
 
 // ── Configuration: environment variables + Key Vault ─────────────────────────
 var keyVaultUri = builder.Configuration["KeyVaultUri"];
 if (!string.IsNullOrWhiteSpace(keyVaultUri))
 {
-    builder.Configuration.AddAzureKeyVault(new Uri(keyVaultUri), new DefaultAzureCredential());
+    builder.Configuration.AddAzureKeyVault(new Uri(keyVaultUri), azureCredential);
 }
 
 // ── Cost Management options (mirrors the web app's binding) ───────────────────

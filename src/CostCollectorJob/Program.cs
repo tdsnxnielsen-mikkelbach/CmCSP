@@ -17,13 +17,12 @@
 //
 // Configuration: the same AzureCostManagement__* environment variables the Container App
 // uses (set by the azd postprovision hook) plus KeyVaultUri. Authentication is
-// DefaultAzureCredential (the job's managed identity on Azure).
+// the job's managed identity in Azure or the developer's locally signed-in identity.
 //
 // Environment variables specific to this job:
 //   COLLECT_TRIGGER  – "schedule" | "manual" (recorded in the audit row; default "manual")
 
 using System.Diagnostics;
-using Azure.Identity;
 using CmCSP.Data;
 using CmCSP.Models;
 using CmCSP.Services;
@@ -34,12 +33,14 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 var builder = Host.CreateApplicationBuilder(args);
+var azureCredential = AzureCredentialFactory.Create();
+builder.Services.AddSingleton(azureCredential);
 
 // ── Configuration: environment variables + Key Vault ─────────────────────────
 var keyVaultUri = builder.Configuration["KeyVaultUri"];
 if (!string.IsNullOrWhiteSpace(keyVaultUri))
 {
-    builder.Configuration.AddAzureKeyVault(new Uri(keyVaultUri), new DefaultAzureCredential());
+    builder.Configuration.AddAzureKeyVault(new Uri(keyVaultUri), azureCredential);
 }
 
 // ── Cost Management options (mirrors the web app's binding) ───────────────────

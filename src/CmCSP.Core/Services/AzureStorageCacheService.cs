@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Azure;
 using Azure.Data.Tables;
-using Azure.Identity;
+using Azure.Core;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Microsoft.Extensions.Caching.Memory;
@@ -24,7 +24,7 @@ namespace CmCSP.Services;
 /// This allows multiple Container App replicas to share cached data and survive restarts
 /// without needing a Redis cache or a database.
 ///
-/// Authentication: DefaultAzureCredential (Managed Identity on Azure, az login locally).
+/// Authentication: the shared workload credential.
 /// Required roles on the storage account:
 ///   - Storage Table Data Contributor
 ///   - Storage Blob Data Contributor
@@ -53,6 +53,7 @@ public sealed class AzureStorageCacheService : ICacheService
     public AzureStorageCacheService(
         IMemoryCache                         memory,
         CostManagementOptions                options,
+        TokenCredential                      credential,
         ILogger<AzureStorageCacheService>    logger)
     {
         _memory = memory;
@@ -63,17 +64,14 @@ public sealed class AzureStorageCacheService : ICacheService
 
         try
         {
-            var cred = new DefaultAzureCredential();
-
-            var tableUri = new Uri($"https://{new Uri(cfg.StorageAccountUri).Host.Replace(".blob.", ".table.")}/{cfg.TableName}");
             _table = new TableClient(
                 new Uri($"https://{new Uri(cfg.StorageAccountUri).Host.Replace(".blob.", ".table.")}"),
-                cfg.TableName, cred);
+                cfg.TableName, credential);
             _table.CreateIfNotExists();
 
             var blobUri = new Uri(
                 $"{cfg.StorageAccountUri.TrimEnd('/')}/{cfg.CacheContainerName}");
-            _blobs = new BlobContainerClient(blobUri, cred);
+            _blobs = new BlobContainerClient(blobUri, credential);
             _blobs.CreateIfNotExists();
 
             _logger.LogInformation(

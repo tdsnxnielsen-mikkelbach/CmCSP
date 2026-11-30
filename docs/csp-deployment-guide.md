@@ -24,13 +24,28 @@ ApexCharts. Azure infrastructure and deployment are described in the
 
 ## Runtime identities
 
+For an existing deployment, grant the new identities access to SQL, Redis, Key
+Vault, and Storage before selecting them in the running workloads. Keep the
+previous identities attached until the rollout is verified. Full `azd provision`
+reapplies the app and job templates (including their placeholder images) and
+reruns the export hook; use a targeted rollout if those settings must be preserved.
+
 The web app and collector have separate managed identities. Registry image pulls
 use the configured pull identity. SQL, Redis, Key Vault, and Storage permissions
 are separate from subscription Cost Management permissions.
 
-The Entra application credential remains necessary for configured OIDC and
-service-principal access; managed-identity data platform authentication does not
-eliminate this credential.
+The Entra application credential currently supports interactive OIDC sign-in and
+the default service-principal API-token flow. Managed-identity federation can be
+enabled separately for ARM/Graph API tokens after a user-assigned identity is
+trusted by the app registration. Keep the OIDC credential until that separate
+sign-in flow is migrated and verified.
+
+The deployment outputs `WEB_IDENTITY_PRINCIPAL_ID` and
+`COLLECT_IDENTITY_PRINCIPAL_ID` identify the workload UAMIs for their federated
+credentials. Configure each trust on the app registration with the home-tenant
+issuer, that identity's principal ID as the subject, and
+`api://AzureADTokenExchange` as the audience. Verify customer-tenant app consent
+and test both workloads before setting `useManagedIdentityFederation=true`.
 
 ## Exports and subscription onboarding
 

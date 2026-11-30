@@ -37,6 +37,12 @@ CSP scopes reject application-identity export writes even with that role.
 Provision through the authorized deployer using the postprovision hook when
 runtime creation returns `RBACAccessDenied`.
 
+Billing-account export delivery is an external Azure Cost Management integration.
+The current billing-scope export module requires a short-lived container SAS because
+that delivery path does not support a workload managed identity. This exception is
+for the Azure export service only; the app, collector, and backfill authenticate to
+Storage with managed identity and do not use that SAS.
+
 The Entra service principal is used in client-secret mode; managed identity is
 used by the token service when no application secret is configured. Assign
 read permissions to the identity that actually acquires the token.
@@ -64,8 +70,30 @@ than simply a missing role assignment.
 
 ## Managed data platform
 
-SQL uses `Authentication=Active Directory Default`; Redis uses Entra tokens over
-TLS on port 10000. Neither requires committed passwords/access keys.
+The web app, collector, and backfill share one Azure SDK credential per process.
+In Container Apps the credential uses only managed identity. Leave `AZURE_CLIENT_ID`
+unset for the current system-assigned identity. For a user-assigned identity, set
+it to the attached workload identity's **client ID**, not its principal ID or the
+ACR pull identity's client ID, and grant the workload identity the needed roles.
+For local runs, sign in with `az login` or Visual Studio.
+
+`AzureCostManagement:UseManagedIdentityFederation` opts the Cost Management token
+service into app-registration token exchange for ARM/Graph API calls. The selected
+user-assigned identity must be trusted by a federated credential on the app
+registration, in the same home tenant as the app. Configure the federated credential
+with issuer `https://login.microsoftonline.com/<home-tenant-id>/v2.0`, subject equal
+to the identity's **principal/object ID**, and audience `api://AzureADTokenExchange`.
+Create a separate trust for each workload identity, and ensure the multi-tenant app
+has been consented in each customer tenant. This does not replace the current OIDC
+sign-in credential: keep `ClientSecret` configured until the web confidential-client
+sign-in flow is migrated and verified separately.
+The default is `false`, so deployments stay on the existing client-secret flow
+until federation is provisioned. Set `USE_MANAGED_IDENTITY_FEDERATION=true` in the
+azd environment only after both trusts are configured and verified.
+
+The provisioning hook configures Azure SQL with `Authentication=Active Directory
+Managed Identity` and the respective workload client ID as `User Id`. Redis uses
+Entra tokens over TLS on port 10000. Neither requires passwords or access keys.
 The provisioning hook applies SQL schema and contained users as the configured
 Entra SQL administrator. Azure resource RBAC alone does not grant SQL table access.
 

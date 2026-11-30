@@ -25,7 +25,7 @@
 
       8. Phase 4 data platform (only when DATA_PLATFORM_ENABLED=true): apply the
          SQL schema (infra/sql/schema.sql) and create contained-DB users for the
-         Container App + collect job managed identities (db_datareader/writer),
+         web + collector user-assigned managed identities (db_datareader/writer),
          then wire the SQL + Redis connection settings. Runs as the deployer, who
          is the SQL Entra admin (set in infra/modules/data.bicep).
 
@@ -164,6 +164,10 @@ $location         = Get-Env    'AZURE_LOCATION' 'swedencentral'
 $appRg            = Require-Env 'AZURE_RESOURCE_GROUP'
 $containerAppName = Require-Env 'CONTAINER_APP_NAME'
 $collectJobName   = Get-Env    'COLLECT_JOB_NAME' "$containerAppName-collect"
+$webIdentityId    = Require-Env 'WEB_IDENTITY_RESOURCE_ID'
+$collectIdentityId = Require-Env 'COLLECT_IDENTITY_RESOURCE_ID'
+$webClientId      = Require-Env 'WEB_IDENTITY_CLIENT_ID'
+$collectClientId  = Require-Env 'COLLECT_IDENTITY_CLIENT_ID'
 $keyVaultName     = Require-Env 'AZURE_KEY_VAULT_NAME'
 $keyVaultUri      = Require-Env 'AZURE_KEY_VAULT_URI'
 $storageName      = Require-Env 'STORAGE_ACCOUNT_NAME'
@@ -250,10 +254,17 @@ if (-not $dataPlatformEnabled) {
 # OIDC sign-in + the Cost Management Query API fallback — it is NOT a cache/storage
 # secret and is retained under MI-only operation. All cache, storage and SQL access
 # is managed-identity based (no connection-string secrets).
+function Set-KeyVaultReference([string]$workload, [string]$name, [string]$secret, [string]$identity) {
+    $args = if ($workload -eq $collectJobName) { @('containerapp', 'job') } else { @('containerapp') }
+    az @args secret set --name $workload --resource-group $appRg `
+        --secrets "$name=keyvaultref:${keyVaultUri}secrets/$secret,identityref:$identity" `
+        --only-show-errors | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not set Key Vault reference '$name' on '$workload'." }
+}
+
 Write-Host "  Adding Key Vault secret reference 'client-secret'..."
-az containerapp secret set --name $containerAppName --resource-group $appRg `
-    --secrets "client-secret=keyvaultref:${keyVaultUri}secrets/CmCSP--ClientSecret,identityref:system" `
-    --only-show-errors | Out-Null
+Set-KeyVaultReference $containerAppName 'client-secret' 'CmCSP--ClientSecret' $webIdentityId
+Set-KeyVaultReference $collectJobName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
 
 $subIdsEnv = @()
 for ($i = 0; $i -lt $subscriptionIds.Count; $i++) {
@@ -292,16 +303,12 @@ az containerapp update --name $containerAppName --resource-group $appRg --set-en
 $ionEnv = @()
 if ($ionGatewayApiKey) {
     Write-Host "  Wiring Ion Gateway API key (secret ref)..."
-    az containerapp secret set --name $containerAppName --resource-group $appRg `
-        --secrets "ion-api-key=keyvaultref:${keyVaultUri}secrets/IonGateway--ApiKey,identityref:system" `
-        --only-show-errors | Out-Null
+    Set-KeyVaultReference $containerAppName 'ion-api-key' 'IonGateway--ApiKey' $webIdentityId
     $ionEnv += 'IonGateway__ApiKey=secretref:ion-api-key'
 }
 if ($partnerCenterApiKey) {
     Write-Host "  Wiring Partner Center API key (secret ref)..."
-    az containerapp secret set --name $containerAppName --resource-group $appRg `
-        --secrets "pct-api-key=keyvaultref:${keyVaultUri}secrets/PartnerCenter--ApiKey,identityref:system" `
-        --only-show-errors | Out-Null
+    Set-KeyVaultReference $containerAppName 'pct-api-key' 'PartnerCenter--ApiKey' $webIdentityId
     $ionEnv += 'PartnerCenter__ApiKey=secretref:pct-api-key'
 }
 if ($ionEnv.Count -gt 0) {
@@ -309,8 +316,7 @@ if ($ionEnv.Count -gt 0) {
         --set-env-vars @ionEnv --only-show-errors | Out-Null
 }
 
-# Collect job runs the same data pipeline as the web app, so it takes the same
-# cost + cache env vars (its 'client-secret' secret is defined in infra/modules/app.bicep).
+# Collect job runs the same data pipeline as the web app and takes the same cost + cache env vars.
 Write-Host "  Wiring collect job environment variables ($collectJobName)..."
 az containerapp job update --name $collectJobName --resource-group $appRg `
     --set-env-vars @envPairs --only-show-errors 2>$null | Out-Null
@@ -590,10 +596,7 @@ if ($dataPlatformEnabled) {
             $redisHost = Get-Env 'REDIS_HOST_NAME'
             $redisPort = Get-Env 'REDIS_PORT' '10000'
             $dataEnv = @()
-            if ($sqlConn) {
-                $dataEnv += "ConnectionStrings__Sql=$sqlConn"
-            }
-            else {
+            if (-not $sqlConn) {
                 Write-Host "  SQL_CONNECTION_STRING empty – SQL durable store NOT wired (audit/cache fall back)." -ForegroundColor Yellow
             }
             if ($redisHost) {
@@ -608,12 +611,22 @@ if ($dataPlatformEnabled) {
                 Write-Host "  REDIS_HOST_NAME empty – Redis L2 NOT wired; cache degrades to in-memory only." -ForegroundColor Yellow
             }
 
-            if ($dataEnv.Count -gt 0) {
+            if ($sqlConn -or $dataEnv.Count -gt 0) {
+                $webDataEnv = $collectDataEnv = $dataEnv
+                if ($sqlConn) {
+                    $sqlSettings = [System.Data.Common.DbConnectionStringBuilder]::new()
+                    $sqlSettings.ConnectionString = $sqlConn
+                    $sqlSettings['Authentication'] = 'Active Directory Managed Identity'
+                    $sqlSettings['User Id'] = $webClientId
+                    $webDataEnv = $dataEnv + "ConnectionStrings__Sql=$($sqlSettings.ConnectionString)"
+                    $sqlSettings['User Id'] = $collectClientId
+                    $collectDataEnv = $dataEnv + "ConnectionStrings__Sql=$($sqlSettings.ConnectionString)"
+                }
                 Write-Host "  Wiring SQL + Redis connection settings into the app + collect job (SQL=$([bool]$sqlConn), Redis=$([bool]$redisHost))..."
                 az containerapp update --name $containerAppName --resource-group $appRg `
-                    --set-env-vars @dataEnv --only-show-errors | Out-Null
+                    --set-env-vars @webDataEnv --only-show-errors | Out-Null
                 az containerapp job update --name $collectJobName --resource-group $appRg `
-                    --set-env-vars @dataEnv --only-show-errors 2>$null | Out-Null
+                    --set-env-vars @collectDataEnv --only-show-errors | Out-Null
             }
             else {
                 Write-Host "  SQL_CONNECTION_STRING/REDIS_HOST_NAME not available – skipping connection-string wiring." -ForegroundColor Yellow
@@ -630,8 +643,9 @@ if ($dataPlatformEnabled) {
             Invoke-SqlScript -ServerFqdn $sqlServerFqdn -Database $sqlDatabase -InputFile $schemaFile `
                 -Variables @{ home_tenant_id = $homeTenantId }
 
-            # Each system-assigned MI's Entra display name equals its resource name.
-            $miNames = @($containerAppName, $collectJobName) | Where-Object { $_ } | Select-Object -Unique
+            # Each user-assigned MI's Entra display name equals its resource name.
+            $miNames = @("id-$containerAppName-web", "id-$containerAppName-collect") |
+                Where-Object { $_ } | Select-Object -Unique
             $userTsql = ($miNames | ForEach-Object {
 @"
 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'$_')

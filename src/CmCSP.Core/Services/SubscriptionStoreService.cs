@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Azure.Identity;
+using Azure.Core;
 using Azure.Security.KeyVault.Secrets;
 using CmCSP.Data;
 using CmCSP.Models;
@@ -48,6 +48,7 @@ public sealed class SubscriptionStoreService
         CostManagementOptions options,
         IHostEnvironment env,
         IConfiguration configuration,
+        TokenCredential credential,
         ILogger<SubscriptionStoreService> logger,
         ExportProvisioningService? provisioner = null,
         IDbContextFactory<CmcspDbContext>? dbFactory = null)
@@ -66,7 +67,7 @@ public sealed class SubscriptionStoreService
         var kvUri = configuration["KeyVaultUri"];
         if (_dbFactory is null && !string.IsNullOrWhiteSpace(kvUri))
         {
-            _kvClient = new SecretClient(new Uri(kvUri), new DefaultAzureCredential());
+            _kvClient = new SecretClient(new Uri(kvUri), credential);
         }
 
         _provisioner = provisioner;

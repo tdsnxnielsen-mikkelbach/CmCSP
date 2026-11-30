@@ -29,7 +29,7 @@ compress serialized L2 payloads with gzip while continuing to read legacy uncomp
 | `AzureStorageCacheService` | `IMemoryCache` | Azure Table/Blob (legacy fallback) | Redis disabled |
 
 - **Redis is preferred** and uses native TTL eviction (no cleanup job). Auth is
-  managed-identity only (`DefaultAzureCredential` → `ConfigureForAzureWithTokenCredentialAsync`);
+  managed-identity only in Azure (shared `TokenCredential` → `ConfigureForAzureWithTokenCredentialAsync`);
   there are no connection-string/access-key secrets. It degrades to L1-only on connect failure.
 - Never call Redis, Table or Blob Storage directly from a service — always go through
   `ICacheService` (`TryGetValueAsync` / `SetAsync` / `RemoveAsync`).

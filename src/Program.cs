@@ -1,4 +1,3 @@
-using Azure.Identity;
 using Azure.Extensions.AspNetCore.Configuration.Secrets;
 using CmCSP.Api;
 using CmCSP.Components;
@@ -16,17 +15,18 @@ using Radzen;
 using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
+var azureCredential = AzureCredentialFactory.Create();
+builder.Services.AddSingleton(azureCredential);
 
 // ── Azure Key Vault configuration ────────────────────────────────────────────
 // KeyVaultUri is injected as an environment variable by the Container App Bicep.
-// Uses DefaultAzureCredential (managed identity in Azure, az login locally).
 // Secret names use '--' as separator, e.g. AzureCostManagement--ExportBlob--StorageAccountResourceId.
 var keyVaultUri = builder.Configuration["KeyVaultUri"];
 if (!string.IsNullOrWhiteSpace(keyVaultUri))
 {
     builder.Configuration.AddAzureKeyVault(
         new Uri(keyVaultUri),
-        new DefaultAzureCredential());
+        azureCredential);
 }
 
 // ── Razor / Blazor ──────────────────────────────────────────────────────────
