@@ -5,8 +5,8 @@
 # `azd provision` → infra only (also re-runs the postprovision hook).
 # `azd deploy`    → build & push the web app container image and roll the revision.
 #
-# The Container Apps Jobs are NOT an azd service host, so their images are
-# built/pushed by the postdeploy hook. Key Vault secrets, Container App env-var
+# The scheduled collector job and optional collection worker share an image built
+# and pushed by the postdeploy hook. Key Vault secrets, Container App env-var
 # wiring, and Cost Management exports are handled by the postprovision hook.
 name: cmcsp
 metadata:
@@ -38,8 +38,8 @@ hooks:
       shell: pwsh
       run: ./infra/hooks/postprovision.ps1
 
-  # Build + push the cost collector job image and update the Container Apps Job
-  # (azd has no native job host, so this is done as a post-deploy step).
+  # Build + push the collector image and update the scheduled job and optional worker
+  # (azd has no native job host, so these are updated as a post-deploy step).
   postdeploy:
     posix:
       shell: sh

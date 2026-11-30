@@ -2,6 +2,7 @@ using Azure.Extensions.AspNetCore.Configuration.Secrets;
 using CmCSP.Api;
 using CmCSP.Components;
 using CmCSP.Data;
+using CmCSP.Messaging;
 using CmCSP.Models;
 using CmCSP.Services;
 using Microsoft.AspNetCore.Authentication;
@@ -28,6 +29,7 @@ if (!string.IsNullOrWhiteSpace(keyVaultUri))
         new Uri(keyVaultUri),
         azureCredential);
 }
+builder.AddCollectionCommandSender(azureCredential);
 
 // ── Razor / Blazor ──────────────────────────────────────────────────────────
 builder.Services.AddRazorComponents()
@@ -128,13 +130,9 @@ if (ratesFromConfig is { Count: > 0 })
 builder.Services.AddSingleton(costOptions);
 
 // ── SQL data platform (Phase 4) ──────────────────────────────────────────────
-// Register a DbContext factory when a connection string is configured (set by the azd
-// postprovision hook as ConnectionStrings__Sql). Singleton stores use the factory to
-// create short-lived contexts. When absent, the audit and subscription stores fall back
-// to Azure Table Storage / Key Vault so non-SQL deployments keep working unchanged.
-var sqlConnectionString = builder.Configuration.GetConnectionString("Sql");
-if (!string.IsNullOrWhiteSpace(sqlConnectionString))
-    builder.Services.AddDbContextFactory<CmcspDbContext>(opt => opt.UseSqlServer(sqlConnectionString));
+// PostgreSQL is opt-in. Until ConnectionStrings:Postgres is configured, the existing
+// SQL Server provider remains the durable store.
+builder.AddCmCspDbContextFactory(azureCredential);
 
 // Cache service: Azure Managed Redis (Phase 4) when Redis:Enabled, else Azure Table/Blob.
 // Both wrap IMemoryCache as the L1 tier and implement ICacheService.

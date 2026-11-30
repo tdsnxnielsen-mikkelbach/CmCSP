@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-    azd postdeploy hook for CmCSP – build & push the Container Apps Job images.
+    azd postdeploy hook for CmCSP – build & push collector workload images.
 
 .DESCRIPTION
     `azd deploy` builds and rolls the main web app (service "web"), but Azure
     Container Apps Jobs are not an azd service host. This hook builds each job
     image with the .NET SDK's container support (no Dockerfile), pushes it to
-    ACR, and updates the corresponding Container Apps Job to the new digest.
+    ACR, and updates the corresponding Container Apps Job and optional worker.
 
-    Jobs handled:
-      • cost collector (src/CostCollectorJob  → cmcsp-collect → COLLECT_JOB_NAME)
+    Workloads handled:
+      • cost collector (src/CostCollectorJob → cmcsp-collect → COLLECT_JOB_NAME + COLLECTION_WORKER_NAME)
 
     Uses an isolated temporary Docker credential directory, without modifying
     the operator's shared Docker configuration.
@@ -40,6 +40,11 @@ $repoRoot       = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $acrName        = Require-Env 'AZURE_CONTAINER_REGISTRY_NAME'
 $acrLoginServer = Get-Env 'AZURE_CONTAINER_REGISTRY_ENDPOINT' "$acrName.azurecr.io"
 $appRg          = Require-Env 'AZURE_RESOURCE_GROUP'
+$collectionWorkerName = Get-Env 'COLLECTION_WORKER_NAME'
+if (-not $collectionWorkerName -and
+    (Get-Env 'COLLECTION_MESSAGING_ENABLED' 'false').ToLowerInvariant() -eq 'true') {
+    $collectionWorkerName = "$(Get-Env 'CONTAINER_APP_NAME' 'cmcsp')-collect-worker"
+}
 
 # Jobs to build/push/update. Names come from bicep outputs; project/repository are static.
 $jobs = @(
@@ -56,7 +61,7 @@ $tag = "$datePart-$($gitSha.Trim())"
 
 Write-Host ""
 Write-Host "───────────────────────────────────────────────" -ForegroundColor Cyan
-Write-Host "  postdeploy – Container Apps Job images ($tag)"  -ForegroundColor Cyan
+Write-Host "  postdeploy – collector workload images ($tag)"  -ForegroundColor Cyan
 Write-Host "───────────────────────────────────────────────" -ForegroundColor Cyan
 
 # ── ACR token (no Docker daemon required) ─────────────────────────────────────
@@ -103,6 +108,13 @@ try {
         az containerapp job update --name $job.JobName --resource-group $appRg `
             --image $imageRef --only-show-errors | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Error "Failed to update job '$($job.JobName)'." }
+
+        if ($collectionWorkerName) {
+            Write-Host "  Updating worker '$collectionWorkerName' → $imageRef"
+            az containerapp update --name $collectionWorkerName --resource-group $appRg `
+                --image $imageRef --only-show-errors | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Error "Failed to update worker '$collectionWorkerName'." }
+        }
 
         Write-Host "  $($job.JobName) image updated." -ForegroundColor Green
     }

@@ -3,11 +3,8 @@ using Microsoft.EntityFrameworkCore;
 namespace CmCSP.Data;
 
 /// <summary>
-/// EF Core context for the CmCSP SQL data platform (Phase 4). Backed by Azure SQL
-/// Database (serverless tier) and authenticated with the Container App / job managed
-/// identity — the connection string uses <c>Authentication=Active Directory Default</c>,
-/// so <c>Microsoft.Data.SqlClient</c> acquires a token via <c>DefaultAzureCredential</c>
-/// with no secrets in config or Key Vault.
+/// EF Core context for the CmCSP durable data platform. Supports the existing Azure SQL
+/// store and the opt-in Azure Database for PostgreSQL provider.
 /// </summary>
 public sealed class CmcspDbContext(DbContextOptions<CmcspDbContext> options) : DbContext(options)
 {
@@ -99,6 +96,11 @@ public sealed class CmcspDbContext(DbContextOptions<CmcspDbContext> options) : D
             e.HasKey(x => x.Id);
             e.Property(x => x.SubscriptionId).HasMaxLength(36).IsRequired();
             e.Property(x => x.SubscriptionName).HasMaxLength(256).HasDefaultValue(string.Empty);
+            e.HasOne<CustomerEntity>()
+                .WithMany()
+                .HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_CustomerSubscription_Customer");
             e.HasIndex(x => new { x.CustomerId, x.SubscriptionId })
                 .IsUnique()
                 .HasDatabaseName("UX_CustomerSubscription_Customer_Sub");

@@ -1,6 +1,6 @@
 // CmCSP – Application infrastructure (resource group scope)
 // Creates: Storage Account, Container Registry, Key Vault, Log Analytics, Container Apps Environment,
-//          Container App and collector job with dedicated user-assigned identities.
+//          Container App, scheduled collector publisher, and optional queue worker.
 //
 // All resources share a single resource group (rg-cmcsp-app).
 // Storage concerns (export + cache) are also deployed here via main.bicep.
@@ -44,6 +44,15 @@ param scaleHttpConcurrentRequests int = 50
 @minValue(1)
 @maxValue(20)
 param collectorPartitionCount int = 1
+
+@description('Enable the opt-in Service Bus collection path.')
+param collectionMessagingEnabled bool = false
+
+@description('Service Bus namespace name without the servicebus.windows.net suffix.')
+param serviceBusNamespaceName string = ''
+
+@description('Pre-provisioned collection queue name.')
+param serviceBusQueueName string = 'cmcsp-collection'
 
 @description('Phase 9 (CSP multi-tenancy) master switch. false = single-tenant (home tenant only); true = partners see all registered customers and per-tenant scoping/GDAP applies. Requires the SQL data platform.')
 param multiTenancyEnabled bool = false
@@ -304,6 +313,22 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'CollectorJob__PartitionCount'
               value: '${collectorPartitionCount}'
             }
+            {
+              name: 'CollectionMessaging__Enabled'
+              value: '${collectionMessagingEnabled}'
+            }
+            {
+              name: 'CollectionMessaging__FullyQualifiedNamespace'
+              value: empty(serviceBusNamespaceName) ? '' : '${serviceBusNamespaceName}.servicebus.windows.net'
+            }
+            {
+              name: 'CollectionMessaging__QueueName'
+              value: serviceBusQueueName
+            }
+            {
+              name: 'CollectionMessaging__PartitionCount'
+              value: '${collectorPartitionCount}'
+            }
             // ── Phase 9: CSP multi-tenancy ──────────────────────────────────
             // Off by default = single-tenant. When true, partners see all registered
             // customers and per-tenant scoping/GDAP applies (requires the SQL data platform).
@@ -449,6 +474,7 @@ resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
         {
           name: '${appName}-collect'
           image: collectJobImage
+          args: collectionMessagingEnabled ? ['--publish-scheduled'] : []
           resources: {
             cpu: json('0.5')
             memory: '1Gi'
@@ -475,6 +501,22 @@ resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
               // everything; the collector fans out over customers internally). UI-started
               // scaled runs override COLLECT_PARTITION_COUNT/INDEX per execution.
               name: 'COLLECT_PARTITION_COUNT'
+              value: '${collectorPartitionCount}'
+            }
+            {
+              name: 'CollectionMessaging__Enabled'
+              value: '${collectionMessagingEnabled}'
+            }
+            {
+              name: 'CollectionMessaging__FullyQualifiedNamespace'
+              value: empty(serviceBusNamespaceName) ? '' : '${serviceBusNamespaceName}.servicebus.windows.net'
+            }
+            {
+              name: 'CollectionMessaging__QueueName'
+              value: serviceBusQueueName
+            }
+            {
+              name: 'CollectionMessaging__PartitionCount'
               value: '${collectorPartitionCount}'
             }
             // ── Cost Management API (Query mode fallback) ───────────────────
@@ -545,6 +587,140 @@ resource collectJob 'Microsoft.App/jobs@2024-03-01' = {
   }
 }
 
+resource collectionWorker 'Microsoft.App/containerApps@2025-02-02-preview' = if (collectionMessagingEnabled) {
+  name: '${appName}-collect-worker'
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${acrPullIdentity.id}': {}
+      '${collectIdentity.id}': {}
+    }
+  }
+  dependsOn: [
+    acrPullUamiRole
+    collectJobKvSecretsRole
+  ]
+  properties: {
+    environmentId: caEnv.id
+    configuration: {
+      activeRevisionsMode: 'Single'
+      registries: [
+        {
+          server: acr.properties.loginServer
+          identity: acrPullIdentity.id
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: '${appName}-collect-worker'
+          image: collectJobImage
+          args: ['--worker']
+          resources: {
+            cpu: json('0.5')
+            memory: '1Gi'
+          }
+          env: [
+            {
+              name: 'KeyVaultUri'
+              value: kv.properties.vaultUri
+            }
+            {
+              name: 'AZURE_CLIENT_ID'
+              value: collectIdentity.properties.clientId
+            }
+            {
+              name: 'ASPNETCORE_ENVIRONMENT'
+              value: 'Production'
+            }
+            {
+              name: 'CollectionMessaging__Enabled'
+              value: 'true'
+            }
+            {
+              name: 'CollectionMessaging__FullyQualifiedNamespace'
+              value: empty(serviceBusNamespaceName) ? '' : '${serviceBusNamespaceName}.servicebus.windows.net'
+            }
+            {
+              name: 'CollectionMessaging__QueueName'
+              value: serviceBusQueueName
+            }
+            {
+              name: 'CollectionMessaging__PartitionCount'
+              value: '${collectorPartitionCount}'
+            }
+            {
+              name: 'AzureCostManagement__TenantId'
+              value: ''
+            }
+            {
+              name: 'AzureCostManagement__ClientId'
+              value: ''
+            }
+            {
+              name: 'AzureCostManagement__UseManagedIdentityFederation'
+              value: '${useManagedIdentityFederation}'
+            }
+            {
+              name: 'AzureCostManagement__ExportBlob__Enabled'
+              value: 'true'
+            }
+            {
+              name: 'AzureCostManagement__ExportBlob__ContainerName'
+              value: 'cost-exports'
+            }
+            {
+              name: 'AzureCostManagement__ExportBlob__BlobPrefix'
+              value: 'exports'
+            }
+            {
+              name: 'AzureCostManagement__AzureCache__Enabled'
+              value: 'true'
+            }
+            {
+              name: 'AzureCostManagement__AzureCache__TableName'
+              value: 'cmcspcache'
+            }
+            {
+              name: 'AzureCostManagement__AzureCache__CacheContainerName'
+              value: 'cmcspcache'
+            }
+            {
+              name: 'AzureCostManagement__MultiTenancy__Enabled'
+              value: '${multiTenancyEnabled}'
+            }
+            {
+              name: 'AzureCostManagement__MultiTenancy__HomeTenantId'
+              value: homeTenantId
+            }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 0
+        maxReplicas: 10
+        rules: [
+          {
+            name: 'collection-queue-depth'
+            custom: {
+              type: 'azure-servicebus'
+              metadata: {
+                namespace: serviceBusNamespaceName
+                queueName: serviceBusQueueName
+                messageCount: '1'
+              }
+              identity: collectIdentity.id
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
 // ── Role: Collect Job UAMI → Key Vault Secrets User ──────────────────────────
 
 resource collectJobKvSecretsRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
@@ -585,7 +761,7 @@ resource collectJobOperatorRole 'Microsoft.Authorization/roleDefinitions@2022-04
   }
 }
 
-resource collectJobOperatorAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource collectJobOperatorAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!collectionMessagingEnabled) {
   name: guid(collectJob.id, webIdentity.id, collectJobOperatorRole.id)
   scope: collectJob
   properties: {
@@ -606,6 +782,7 @@ output collectJobName string = collectJob.name
 output collectJobPrincipalId string = collectIdentity.properties.principalId
 output collectJobClientId string = collectIdentity.properties.clientId
 output collectJobIdentityResourceId string = collectIdentity.id
+output collectionWorkerName string = collectionMessagingEnabled ? '${appName}-collect-worker' : ''
 output acrLoginServer string = acr.properties.loginServer
 output keyVaultUri string = kv.properties.vaultUri
 output logAnalyticsWorkspaceId string = logAnalytics.id

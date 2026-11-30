@@ -242,7 +242,7 @@
         @if (!JobControl.IsConfigured)
         {
             <RadzenAlert AlertStyle="AlertStyle.Info" Class="mb-3" AllowClose="false">
-                On-demand collection isn't configured in this environment (the job coordinates are not set).
+                On-demand collection isn't configured in this environment.
             </RadzenAlert>
         }
 
@@ -369,6 +369,28 @@
             for (var i = 0; i < 40; i++)
             {
                 await Task.Delay(5000);
+                if (JobControl.IsMessagingEnabled && status.CorrelationId is { } correlationId)
+                {
+                    var completedPartitions = await GetCompletedPartitionsAsync(
+                        correlationId,
+                        status.ExpectedPartitions);
+                    if (completedPartitions is not null)
+                    {
+                        _lastRun = completedPartitions
+                            .OrderByDescending(record => record.FinishedUtc)
+                            .FirstOrDefault();
+                        var allSucceeded = completedPartitions.All(record => record.Status == "Success");
+                        _collectSeverity = allSucceeded ? AlertStyle.Success : AlertStyle.Warning;
+                        _collectMessage = allSucceeded
+                            ? "Collection complete — dashboards now show the latest data."
+                            : "Collection finished with a failed partition. See the last-run status below.";
+                        return;
+                    }
+
+                    StateHasChanged();
+                    continue;
+                }
+
                 var latest = await JobControl.GetLatestAsync();
                 if (latest is null || !latest.IsInProgress)
                 {
@@ -396,6 +418,20 @@
         {
             _collectBusy = false;
         }
+    }
+
+    private async Task<List<CollectionAuditRecord>?> GetCompletedPartitionsAsync(
+        string requestId,
+        int expectedPartitions)
+    {
+        var prefix = $"{requestId}-";
+        var records = await Audit.GetRecentAsync(200);
+        var partitions = records
+            .Where(record => record.CorrelationId.StartsWith(prefix, StringComparison.Ordinal))
+            .GroupBy(record => record.CorrelationId[prefix.Length..], StringComparer.Ordinal)
+            .Select(group => group.OrderByDescending(record => record.FinishedUtc).First())
+            .ToList();
+        return partitions.Count >= expectedPartitions ? partitions : null;
     }
 
     protected override async Task LoadAsync(CancellationToken ct)

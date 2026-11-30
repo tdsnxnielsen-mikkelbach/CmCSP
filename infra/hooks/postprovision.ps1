@@ -164,6 +164,11 @@ $location         = Get-Env    'AZURE_LOCATION' 'swedencentral'
 $appRg            = Require-Env 'AZURE_RESOURCE_GROUP'
 $containerAppName = Require-Env 'CONTAINER_APP_NAME'
 $collectJobName   = Get-Env    'COLLECT_JOB_NAME' "$containerAppName-collect"
+$collectionMessagingEnabled = (Get-Env 'COLLECTION_MESSAGING_ENABLED' 'false').ToLowerInvariant() -eq 'true'
+$collectionWorkerName = Get-Env 'COLLECTION_WORKER_NAME'
+if (-not $collectionWorkerName -and $collectionMessagingEnabled) {
+    $collectionWorkerName = "$containerAppName-collect-worker"
+}
 $webIdentityId    = Require-Env 'WEB_IDENTITY_RESOURCE_ID'
 $collectIdentityId = Require-Env 'COLLECT_IDENTITY_RESOURCE_ID'
 $webClientId      = Require-Env 'WEB_IDENTITY_CLIENT_ID'
@@ -265,6 +270,9 @@ function Set-KeyVaultReference([string]$workload, [string]$name, [string]$secret
 Write-Host "  Adding Key Vault secret reference 'client-secret'..."
 Set-KeyVaultReference $containerAppName 'client-secret' 'CmCSP--ClientSecret' $webIdentityId
 Set-KeyVaultReference $collectJobName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
+if ($collectionWorkerName) {
+    Set-KeyVaultReference $collectionWorkerName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
+}
 
 $subIdsEnv = @()
 for ($i = 0; $i -lt $subscriptionIds.Count; $i++) {
@@ -320,6 +328,32 @@ if ($ionEnv.Count -gt 0) {
 Write-Host "  Wiring collect job environment variables ($collectJobName)..."
 az containerapp job update --name $collectJobName --resource-group $appRg `
     --set-env-vars @envPairs --only-show-errors 2>$null | Out-Null
+if ($collectionWorkerName) {
+    az containerapp update --name $collectionWorkerName --resource-group $appRg `
+        --set-env-vars @envPairs --only-show-errors | Out-Null
+}
+
+$webPostgresConnectionString = Get-Env 'WEB_POSTGRES_CONNECTION_STRING'
+$collectorPostgresConnectionString = Get-Env 'COLLECTOR_POSTGRES_CONNECTION_STRING'
+if ($collectionMessagingEnabled -and
+    (-not $webPostgresConnectionString -or -not $collectorPostgresConnectionString)) {
+    throw "Queue-driven collection requires WEB_POSTGRES_CONNECTION_STRING and COLLECTOR_POSTGRES_CONNECTION_STRING."
+}
+if ($dataPlatformEnabled -and ($webPostgresConnectionString -or $collectorPostgresConnectionString)) {
+    throw "Do not configure PostgreSQL and the SQL data platform in the same deployment."
+}
+if ($webPostgresConnectionString) {
+    az containerapp update --name $containerAppName --resource-group $appRg `
+        --set-env-vars "ConnectionStrings__Postgres=$webPostgresConnectionString" --only-show-errors | Out-Null
+}
+if ($collectorPostgresConnectionString) {
+    az containerapp job update --name $collectJobName --resource-group $appRg `
+        --set-env-vars "ConnectionStrings__Postgres=$collectorPostgresConnectionString" --only-show-errors | Out-Null
+    if ($collectionWorkerName) {
+        az containerapp update --name $collectionWorkerName --resource-group $appRg `
+            --set-env-vars "ConnectionStrings__Postgres=$collectorPostgresConnectionString" --only-show-errors | Out-Null
+    }
+}
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Phase 6a – Entra app registration redirect URIs

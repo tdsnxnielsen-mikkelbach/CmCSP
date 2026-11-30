@@ -2,7 +2,7 @@
 //
 // Composes the existing resource-group-scoped modules into a single deployment:
 //   1. app    (./modules/app.bicep)     – ACR, Key Vault, Container Apps env,
-//                                          Container App + collector Job.
+//                                          Container App + scheduled collector Job and optional queue worker.
 //   2. storage(./modules/storage.bicep) – Storage Account, containers, table, and
 //                                          the role assignments for the app/collect MIs.
 //
@@ -95,6 +95,15 @@ timeout. 1 = single execution (the collector still fans out over customers inter
 @maxValue(20)
 param collectorPartitionCount int = 1
 
+@description('Enable the opt-in Service Bus collection path. Requires a separately deployed namespace and a reachable, bootstrapped PostgreSQL database.')
+param collectionMessagingEnabled bool = false
+
+@description('Service Bus namespace name (without the servicebus.windows.net suffix). Required when collectionMessagingEnabled is true.')
+param serviceBusNamespaceName string = ''
+
+@description('Service Bus collection queue name.')
+param serviceBusQueueName string = 'cmcsp-collection'
+
 @description('''Phase 9 (CSP multi-tenancy) master switch. false (default) = single-tenant: sign-in is
 limited to the home tenant and every read is scoped to the bootstrap home customer. true = partners
 see all registered customers, per-tenant cache/SQL scoping and GDAP token acquisition apply. Requires
@@ -150,6 +159,9 @@ module app './modules/app.bicep' = {
     tags: allTags
     azdServiceName: 'web'
     collectorPartitionCount: collectorPartitionCount
+    collectionMessagingEnabled: collectionMessagingEnabled
+    serviceBusNamespaceName: serviceBusNamespaceName
+    serviceBusQueueName: serviceBusQueueName
     multiTenancyEnabled: multiTenancyEnabled
     homeTenantId: homeTenantId
     useManagedIdentityFederation: useManagedIdentityFederation
@@ -318,6 +330,8 @@ output COLLECT_JOB_NAME string = app.outputs.collectJobName
 output COLLECT_IDENTITY_PRINCIPAL_ID string = app.outputs.collectJobPrincipalId
 output COLLECT_IDENTITY_CLIENT_ID string = app.outputs.collectJobClientId
 output COLLECT_IDENTITY_RESOURCE_ID string = app.outputs.collectJobIdentityResourceId
+output COLLECTION_MESSAGING_ENABLED bool = collectionMessagingEnabled
+output COLLECTION_WORKER_NAME string = collectionMessagingEnabled ? '${appName}-collect-worker' : ''
 
 // ── Phase 4 data-platform outputs (empty unless deployDataPlatform = true) ──────
 output DATA_PLATFORM_ENABLED bool = deployDataPlatform

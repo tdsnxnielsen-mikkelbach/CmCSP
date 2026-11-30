@@ -12,8 +12,9 @@ service file must preserve this contract:
 
 1. **Source feed** — Cost Management **blob exports** (CSV) written daily to the
    `cost-exports` container. This is the authoritative input; it is parsed, never cached.
-2. **Durable store** — Azure **SQL** `CostFact` table (Phase 4). Parsed/aggregated rows are
-   upserted here so data survives cache eviction and restarts.
+2. **Durable store** — Azure **SQL Server** or opt-in Azure Database for **PostgreSQL**
+   `CostFact` table. Parsed/aggregated rows are upserted here so data survives cache eviction
+   and restarts.
 3. **Cache** — `ICacheService` (in-memory **L1** + distributed **L2**) holding the
    ready-to-serve dataset lists for fast page loads.
 
@@ -75,8 +76,12 @@ TTL and store settings live in `CostManagementOptions` (`appsettings.json` → `
 - `CacheExpirationMinutes` — L1 TTL.
 - `Redis.Enabled`, `Redis.HostName`, `Redis.Port` (10000), `Redis.KeyPrefix` (`cmcsp:`).
 - `AzureCache.*` — legacy Table/Blob cache; only wired when Redis is disabled.
-- SQL durable store: top-level `ConnectionStrings:Sql` (Entra-token, no secret). When present,
-  `AddDbContextFactory<CmcspDbContext>` is registered and DI injects it into `BlobCostManagementService`.
+- SQL Server durable store: top-level `ConnectionStrings:Sql` (Entra-token, no secret).
+- PostgreSQL durable store: top-level `ConnectionStrings:Postgres` with a passwordless Npgsql
+  connection. `Aspire.Azure.Npgsql` uses the shared `TokenCredential`; the PostgreSQL EF Core
+  provider is selected instead of SQL Server when it is configured. Never configure both.
+- With either database provider configured, `AddDbContextFactory<CmcspDbContext>` is registered
+  and DI injects it into `BlobCostManagementService`.
 
 ### Do Not
 - Do not store new cache keys without producing them in `CostCollectorJob` via `RefreshAsync`.

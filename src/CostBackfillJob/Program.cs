@@ -1,8 +1,8 @@
 // CmCSP – Cost Backfill Job (run once)
 //
-// One-time historical backfill of Azure Cost Management blob exports into the SQL
-// CostFact table. Reads EVERY export CSV (no rolling 365-day window), aggregates the
-// rows into the four dashboard datasets, and upserts them into SQL keyed by the
+// One-time historical backfill of Azure Cost Management blob exports into the configured
+// durable CostFact store. Reads EVERY export CSV (no rolling 365-day window), aggregates the
+// rows into the four dashboard datasets, and upserts them into the store keyed by the
 // CostFact natural key so re-runs are idempotent and the latest export always wins.
 //
 // Unlike CostCollectorJob (nightly cache refresh) this job is intended to be run a
@@ -49,17 +49,14 @@ if (ratesFromConfig is { Count: > 0 })
 
 builder.Services.AddSingleton(costOptions);
 
-// ── SQL data platform (required for this job) ────────────────────────────────
-var sqlConnectionString = builder.Configuration.GetConnectionString("Sql");
-if (string.IsNullOrWhiteSpace(sqlConnectionString))
+// ── Durable data platform (required for this job) ────────────────────────────
+if (!builder.AddCmCspDbContext(azureCredential))
 {
     Console.Error.WriteLine(
-        "CostBackfill: ConnectionStrings:Sql is not configured. The SQL data platform must be " +
-        "provisioned (DEPLOY_DATA_PLATFORM=true) before running the backfill.");
+        "CostBackfill: configure ConnectionStrings:Sql or ConnectionStrings:Postgres before running the backfill.");
     return 1;
 }
 
-builder.Services.AddDbContext<CmcspDbContext>(opt => opt.UseSqlServer(sqlConnectionString));
 builder.Services.AddScoped<CostBackfillService>();
 
 using var host = builder.Build();

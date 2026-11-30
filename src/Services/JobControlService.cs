@@ -3,23 +3,21 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Azure.Core;
+using CmCSP.Messaging;
 
 namespace CmCSP.Services;
 
 /// <summary>
-/// Starts the cost-collector Container Apps Job on demand (the dashboard "Collect now"
-/// button) and reports its execution status, so users can refresh figures without
-/// waiting for the nightly schedule.
+/// Starts the legacy cost-collector Container Apps Job or queues a Service Bus
+/// collection request for the dashboard's "Collect now" action.
 ///
 /// Uses the Container App's managed identity to call the ARM
 /// <c>Microsoft.App/jobs/start</c> action and to list job executions. The custom
 /// "Collect Job Operator" role (assigned in bicep/app.bicep) scopes that identity to
 /// exactly start + read on the collect job.
 ///
-/// Concurrency: if an execution is already in progress, <see cref="StartOrCoalesceAsync"/>
-/// coalesces onto it instead of starting another. A single replica refreshes the
-/// aggregate datasets (cache keys span all subscriptions), so a second concurrent run
-/// would only duplicate work.
+/// The legacy job path coalesces onto an in-progress execution. Queue mode dispatches
+/// one durable message per collection partition.
 ///
 /// Configuration (set in bicep as Container App env vars):
 ///   CollectorJob:SubscriptionId, CollectorJob:ResourceGroup, CollectorJob:JobName
@@ -33,6 +31,7 @@ public sealed class JobControlService
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<JobControlService> _logger;
     private readonly TokenCredential _credential;
+    private readonly CollectionCommandSender? _commandSender;
 
     private readonly string? _subscriptionId;
     private readonly string? _resourceGroup;
@@ -43,28 +42,35 @@ public sealed class JobControlService
         IConfiguration configuration,
         IHttpClientFactory httpFactory,
         TokenCredential credential,
-        ILogger<JobControlService> logger)
+        ILogger<JobControlService> logger,
+        CollectionCommandSender? commandSender = null)
     {
         _httpFactory = httpFactory;
         _credential = credential;
         _logger = logger;
+        _commandSender = commandSender;
         _subscriptionId = configuration["CollectorJob:SubscriptionId"];
         _resourceGroup = configuration["CollectorJob:ResourceGroup"];
         _jobName = configuration["CollectorJob:JobName"];
-        _partitionCount = int.TryParse(configuration["CollectorJob:PartitionCount"], out var pc)
+        var configuredPartitions = configuration["CollectionMessaging:PartitionCount"]
+            ?? configuration["CollectorJob:PartitionCount"];
+        _partitionCount = int.TryParse(configuredPartitions, out var pc)
             ? Math.Clamp(pc, 1, 20)
             : 1;
     }
 
-    /// <summary><c>true</c> when the collect-job coordinates are configured.</summary>
-    public bool IsConfigured =>
-        !string.IsNullOrWhiteSpace(_subscriptionId) &&
-        !string.IsNullOrWhiteSpace(_resourceGroup) &&
-        !string.IsNullOrWhiteSpace(_jobName);
+    /// <summary><c>true</c> when queue publishing or legacy collect-job coordinates are configured.</summary>
+    public bool IsConfigured => IsMessagingEnabled ||
+        (!string.IsNullOrWhiteSpace(_subscriptionId) &&
+         !string.IsNullOrWhiteSpace(_resourceGroup) &&
+         !string.IsNullOrWhiteSpace(_jobName));
+
+    public bool IsMessagingEnabled => _commandSender is not null;
 
     /// <summary>
     /// The number of parallel collector executions a single "Collect now" fans out to
-    /// (<c>CollectorJob:PartitionCount</c>, default 1). Each execution handles a disjoint slice via
+    /// (<c>CollectionMessaging:PartitionCount</c> or <c>CollectorJob:PartitionCount</c>, default 1).
+    /// Each execution handles a disjoint slice via
     /// <c>COLLECT_PARTITION_INDEX</c>/<c>COLLECT_PARTITION_COUNT</c> — used to scale collection
     /// across many customers/subscriptions for larger CSP estates.
     /// </summary>
@@ -75,18 +81,20 @@ public sealed class JobControlService
         $"/providers/Microsoft.App/jobs/{_jobName}";
 
     /// <summary>Azure portal deep link to the collect job's execution history (raw logs).</summary>
-    public string? PortalExecutionHistoryUrl => IsConfigured
+    public string? PortalExecutionHistoryUrl => !IsMessagingEnabled && IsConfigured
         ? $"https://portal.azure.com/#@/resource/subscriptions/{_subscriptionId}/resourceGroups/{_resourceGroup}" +
           $"/providers/Microsoft.App/jobs/{_jobName}/executionHistory"
         : null;
 
     /// <summary>
-    /// Starts a collector run, or returns the in-progress run when one already exists.
+    /// Starts or queues a collector run. The legacy job path coalesces onto an in-progress run.
     /// </summary>
     public async Task<JobRunStatus> StartOrCoalesceAsync(CancellationToken ct = default)
     {
         if (!IsConfigured)
             return JobRunStatus.NotConfigured;
+        if (_commandSender is not null)
+            return await StartScaledAsync(_partitionCount, ct);
 
         // Coalesce: don't start a second run if one is already executing.
         var running = await GetLatestAsync(ct);
@@ -143,6 +151,19 @@ public sealed class JobControlService
             return JobRunStatus.NotConfigured;
 
         partitions = Math.Clamp(partitions, 1, 20);
+        if (_commandSender is not null)
+        {
+            var requestId = await _commandSender.EnqueueAsync("manual", partitions, ct);
+            return new JobRunStatus
+            {
+                CorrelationId = requestId.ToString("N"),
+                ExpectedPartitions = partitions,
+                Status = "Running",
+                IsInProgress = true,
+                StartTimeUtc = DateTimeOffset.UtcNow
+            };
+        }
+
         if (partitions == 1)
             return await StartOrCoalesceAsync(ct);
 
@@ -315,6 +336,8 @@ public sealed class JobControlService
 public sealed record JobRunStatus
 {
     public string? ExecutionName { get; init; }
+    public string? CorrelationId { get; init; }
+    public int ExpectedPartitions { get; init; }
     public string Status { get; init; } = "Unknown";
     public DateTimeOffset? StartTimeUtc { get; init; }
     public bool IsInProgress { get; init; }
