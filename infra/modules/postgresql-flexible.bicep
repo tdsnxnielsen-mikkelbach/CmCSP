@@ -16,19 +16,7 @@ param entraAdminPrincipalName string
 @allowed(['User', 'Group', 'ServicePrincipal'])
 param entraAdminPrincipalType string
 
-@minLength(1)
-param privateEndpointSubnetId string
-
-@minLength(1)
-param privateDnsZoneResourceGroupName string
-
-param privateDnsZoneSubscriptionId string
 param tags object = {}
-
-resource postgresPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
-  name: 'privatelink.postgres.database.azure.com'
-  scope: resourceGroup(privateDnsZoneSubscriptionId, privateDnsZoneResourceGroupName)
-}
 
 resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2025-08-01' = {
   name: serverName
@@ -46,9 +34,8 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2025-08-01' = {
       passwordAuth: 'Disabled'
       tenantId: tenant().tenantId
     }
-    // Private Link requires a non-VNet-integrated server. Do not set a delegated subnet.
     network: {
-      publicNetworkAccess: 'Disabled'
+      publicNetworkAccess: 'Enabled'
     }
     storage: {
       storageSizeGB: 32
@@ -63,9 +50,19 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2025-08-01' = {
   }
 }
 
+resource allowAzureServices 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2025-08-01' = {
+  parent: server
+  name: 'AllowAllAzureIps'
+  properties: {
+    startIpAddress: '0.0.0.0'
+    endIpAddress: '0.0.0.0'
+  }
+}
+
 resource entraAdmin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2025-08-01' = {
   parent: server
   name: entraAdminObjectId
+  dependsOn: [allowAzureServices]
   properties: {
     principalName: entraAdminPrincipalName
     principalType: entraAdminPrincipalType
@@ -82,42 +79,5 @@ resource database 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2025-08-0
   dependsOn: [entraAdmin]
 }
 
-resource privateEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
-  name: '${serverName}-pe'
-  location: location
-  tags: tags
-  properties: {
-    subnet: {
-      id: privateEndpointSubnetId
-    }
-    privateLinkServiceConnections: [
-      {
-        name: 'postgresql'
-        properties: {
-          privateLinkServiceId: server.id
-          groupIds: ['postgresqlServer']
-        }
-      }
-    ]
-  }
-  dependsOn: [database]
-}
-
-resource privateDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
-  parent: privateEndpoint
-  name: 'postgresql'
-  properties: {
-    privateDnsZoneConfigs: [
-      {
-        name: 'postgresql'
-        properties: {
-          privateDnsZoneId: postgresPrivateDnsZone.id
-        }
-      }
-    ]
-  }
-}
-
 output serverFqdn string = server.properties.fullyQualifiedDomainName
 output databaseName string = database.name
-output privateEndpointId string = privateEndpoint.id

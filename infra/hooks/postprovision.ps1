@@ -260,8 +260,8 @@ if (-not $dataPlatformEnabled) {
 # secret and is retained under MI-only operation. All cache, storage and SQL access
 # is managed-identity based (no connection-string secrets).
 function Set-KeyVaultReference([string]$workload, [string]$name, [string]$secret, [string]$identity) {
-    $args = if ($workload -eq $collectJobName) { @('containerapp', 'job') } else { @('containerapp') }
-    az @args secret set --name $workload --resource-group $appRg `
+    [string[]]$resourceCommand = if ($workload -eq $collectJobName) { @('containerapp', 'job') } else { @('containerapp') }
+    az @resourceCommand secret set --name $workload --resource-group $appRg `
         --secrets "$name=keyvaultref:${keyVaultUri}secrets/$secret,identityref:$identity" `
         --only-show-errors | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not set Key Vault reference '$name' on '$workload'." }

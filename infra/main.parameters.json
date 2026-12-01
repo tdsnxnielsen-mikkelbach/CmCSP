@@ -47,6 +47,15 @@
     "collectorPartitionCount": {
       "value": "${COLLECTOR_PARTITION_COUNT=1}"
     },
+    "collectionMessagingEnabled": {
+      "value": "${COLLECTION_MESSAGING_ENABLED=false}"
+    },
+    "serviceBusNamespaceName": {
+      "value": "${SERVICE_BUS_NAMESPACE_NAME=}"
+    },
+    "serviceBusQueueName": {
+      "value": "${SERVICE_BUS_QUEUE_NAME=cmcsp-collection}"
+    },
     "multiTenancyEnabled": {
       "value": "${MULTI_TENANCY_ENABLED=false}"
     },

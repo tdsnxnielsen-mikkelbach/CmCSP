@@ -1,7 +1,7 @@
 // Standalone opt-in deployment. Not referenced by main.bicep or azd.
 targetScope = 'resourceGroup'
 
-@description('Azure region for the new resources. Must match the private endpoint subnet VNet region.')
+@description('Azure region for the new resources.')
 param location string
 
 @description('Globally unique name for a new PostgreSQL Flexible Server.')
@@ -21,17 +21,6 @@ param postgresEntraAdminPrincipalName string
 @description('Directory principal type of the PostgreSQL Entra administrator.')
 @allowed(['User', 'Group', 'ServicePrincipal'])
 param postgresEntraAdminPrincipalType string
-
-@description('Full resource ID of an existing subnet that can host the PostgreSQL private endpoint, in the deployment subscription.')
-@minLength(1)
-param postgresPrivateEndpointSubnetId string
-
-@description('Resource group containing the existing privatelink.postgres.database.azure.com private DNS zone.')
-@minLength(1)
-param postgresPrivateDnsZoneResourceGroupName string
-
-@description('Subscription containing the existing PostgreSQL private DNS zone.')
-param postgresPrivateDnsZoneSubscriptionId string = subscription().subscriptionId
 
 @description('Globally unique name for a new Service Bus namespace.')
 @minLength(6)
@@ -68,9 +57,6 @@ module postgres 'modules/postgresql-flexible.bicep' = {
     entraAdminObjectId: trim(postgresEntraAdminObjectId)
     entraAdminPrincipalName: trim(postgresEntraAdminPrincipalName)
     entraAdminPrincipalType: postgresEntraAdminPrincipalType
-    privateEndpointSubnetId: postgresPrivateEndpointSubnetId
-    privateDnsZoneResourceGroupName: postgresPrivateDnsZoneResourceGroupName
-    privateDnsZoneSubscriptionId: postgresPrivateDnsZoneSubscriptionId
     tags: tags
   }
 }
@@ -90,7 +76,6 @@ module serviceBus 'modules/service-bus.bicep' = {
 
 output postgresFqdn string = postgres.outputs.serverFqdn
 output postgresDatabaseName string = postgres.outputs.databaseName
-output postgresPrivateEndpointId string = postgres.outputs.privateEndpointId
 output serviceBusEndpoint string = serviceBus.outputs.namespaceEndpoint
 output serviceBusQueueName string = serviceBus.outputs.queueName
 output serviceBusQueueId string = serviceBus.outputs.queueId
