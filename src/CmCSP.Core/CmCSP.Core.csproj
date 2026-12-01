@@ -29,6 +29,7 @@
     <PackageReference Include="StackExchange.Redis" Version="3.4.35" />
     <PackageReference Include="WolverineFx.AzureServiceBus" Version="6.66.1" />
     <PackageReference Include="WolverineFx.Postgresql" Version="6.66.1" />
+    <PackageReference Include="WolverineFx.RuntimeCompilation" Version="6.66.1" />
   </ItemGroup>
 
 </Project>
