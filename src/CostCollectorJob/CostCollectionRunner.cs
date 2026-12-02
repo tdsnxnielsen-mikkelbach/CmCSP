@@ -13,6 +13,9 @@ public sealed class CostCollectionRunner(
     SubscriptionStoreService subscriptionStore,
     ILogger<CostCollectionRunner> logger)
 {
+    private static readonly TimeSpan PartitionBarrierTimeout = TimeSpan.FromMinutes(25);
+    private static readonly TimeSpan PartitionBarrierPollInterval = TimeSpan.FromSeconds(5);
+
     public async Task<CollectionAuditRecord> RunAsync(
         string trigger,
         string correlationId,
@@ -120,6 +123,9 @@ public sealed class CostCollectionRunner(
 
                 if (partitionIndex == 0 && costService is BlobCostManagementService blobAggregate)
                 {
+                    if (partitionCount > 1)
+                        await WaitForOtherPartitionsAsync(correlationId, partitionCount);
+
                     try
                     {
                         using var context = collectionContextAccessor.Push(new CostCollectionContext(new TenantScope
@@ -201,6 +207,49 @@ public sealed class CostCollectionRunner(
             "CostCollector[{CorrelationId}]: {Status} in {DurationMs} ms (trigger={Trigger}).",
             correlationId, auditRecord.Status, auditRecord.DurationMs, trigger);
         return auditRecord;
+    }
+
+    private async Task WaitForOtherPartitionsAsync(string correlationId, int partitionCount)
+    {
+        var separator = correlationId.LastIndexOf('-');
+        if (separator <= 0)
+            throw new InvalidOperationException(
+                $"Partitioned collection correlation ID '{correlationId}' does not include its request ID.");
+
+        var prefix = correlationId[..(separator + 1)];
+        var expectedCorrelationIds = Enumerable.Range(1, partitionCount - 1)
+            .Select(index => $"{prefix}{index}")
+            .ToHashSet(StringComparer.Ordinal);
+        var deadline = DateTimeOffset.UtcNow + PartitionBarrierTimeout;
+
+        logger.LogInformation(
+            "CostCollector[{CorrelationId}]: waiting for {PartitionCount} other partition(s) before refreshing partner cache.",
+            correlationId, expectedCorrelationIds.Count);
+
+        while (true)
+        {
+            var records = await audit.GetByCorrelationPrefixAsync(prefix);
+            var completed = records
+                .Where(record => expectedCorrelationIds.Contains(record.CorrelationId))
+                .GroupBy(record => record.CorrelationId, StringComparer.Ordinal)
+                .Select(group => group.OrderByDescending(record => record.FinishedUtc).First())
+                .ToList();
+            var failed = completed.Where(record => record.Status != "Success").ToList();
+            if (failed.Count > 0)
+                throw new InvalidOperationException(
+                    $"Partner cache refresh skipped because collection partition(s) failed: {string.Join(", ", failed.Select(record => record.CorrelationId))}.");
+
+            var completedIds = completed.Select(record => record.CorrelationId)
+                .ToHashSet(StringComparer.Ordinal);
+            var missing = expectedCorrelationIds.Except(completedIds, StringComparer.Ordinal).ToList();
+            if (missing.Count == 0)
+                return;
+            if (DateTimeOffset.UtcNow >= deadline)
+                throw new TimeoutException(
+                    $"Timed out waiting for collection partition(s): {string.Join(", ", missing)}.");
+
+            await Task.Delay(PartitionBarrierPollInterval);
+        }
     }
 }
 

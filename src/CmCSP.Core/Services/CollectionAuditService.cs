@@ -166,6 +166,22 @@ public sealed class CollectionAuditService
         return results;
     }
 
+    public async Task<IReadOnlyList<CollectionAuditRecord>> GetByCorrelationPrefixAsync(
+        string correlationPrefix,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(correlationPrefix);
+        if (_dbFactory is null)
+            throw new InvalidOperationException("Partition coordination requires SQL-backed collection audit storage.");
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var rows = await db.CollectionAudit
+            .AsNoTracking()
+            .Where(record => record.CorrelationId.StartsWith(correlationPrefix))
+            .ToListAsync(ct);
+        return rows.Select(Map).ToList();
+    }
+
     /// <summary>Returns the single most recent audit row, or null if none exist.</summary>
     public async Task<CollectionAuditRecord?> GetLatestAsync(CancellationToken ct = default)
         => (await GetRecentAsync(1, ct)).FirstOrDefault();
