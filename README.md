@@ -61,6 +61,7 @@ ApexCharts. driver.js provides page-specific guided tours.
 | `/advisor` | Advisor cost recommendations |
 | `/reservations` | Reservation utilization, recommendations, expiry |
 | `/marketplace` | Azure versus Marketplace spend |
+| `/ai-spend` | Azure OpenAI / Foundry token usage, cost by model/token type, monthly AI budget watch |
 | `/optimization` | Inventory and orphaned/idle resources |
 | `/security` | Defender for Cloud secure scores and findings |
 | `/sustainability` | Azure carbon emissions |
@@ -106,6 +107,7 @@ when managed-identity federation is disabled.
 | `AzureCostManagement:AzureCache` | Optional legacy Table/Blob L2 |
 | `AzureCostManagement:CostDetails/BillingAccount` | Reservation detail and billing scopes |
 | `AzureCostManagement:MultiTenancy` | Gated customer isolation and home tenant |
+| `AzureCostManagement:AiSpend` | AI usage collection (meter categories, backfill) and the in-app watch (`MonthlyBudget`, warning/growth thresholds) |
 | `CollectorJob` | Job coordinates and manual collection partition count |
 | `PublicApi:ApiKey/HeaderName` | API access credential and header name; override securely |
 

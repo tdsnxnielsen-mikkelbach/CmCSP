@@ -250,6 +250,10 @@ builder.Services.AddSingleton<OptimizationService>();
 builder.Services.AddSingleton<SecurityPostureService>();
 builder.Services.AddSingleton<SustainabilityService>();
 
+// AiUsageService: tenant-scoped reads of collected AI (Azure OpenAI / Foundry) usage for the
+// AI Spend page. Collection itself runs in the CostCollectorJob.
+builder.Services.AddSingleton<AiUsageService>();
+
 // CollectionAuditService reads the cost-collector job's audit trail (last-run status,
 // row counts, trigger, duration) from Table Storage so the dashboard can surface it.
 builder.Services.AddSingleton<CollectionAuditService>();

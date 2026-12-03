@@ -11,6 +11,7 @@ public sealed class CostCollectionRunner(
     CustomerStore customerStore,
     CostCollectionContextAccessor collectionContextAccessor,
     SubscriptionStoreService subscriptionStore,
+    AiUsageService aiUsage,
     ILogger<CostCollectionRunner> logger)
 {
     private static readonly TimeSpan PartitionBarrierTimeout = TimeSpan.FromMinutes(25);
@@ -81,6 +82,7 @@ public sealed class CostCollectionRunner(
                         rgRows += result.Rg;
                         tagRows += result.Tag;
                         amortRows += amortized.Count;
+                        await CollectAiUsageAsync(correlationId);
                     }
                 }
 
@@ -118,6 +120,7 @@ public sealed class CostCollectionRunner(
                         rgRows += result.Rg;
                         tagRows += result.Tag;
                         amortRows += amortized.Count;
+                        await CollectAiUsageAsync(correlationId);
                     }
                 }
 
@@ -179,6 +182,7 @@ public sealed class CostCollectionRunner(
                     rgRows += result.Rg;
                     tagRows += result.Tag;
                     amortRows += amortized.Count;
+                    await CollectAiUsageAsync(correlationId);
                 }
             }
 
@@ -207,6 +211,19 @@ public sealed class CostCollectionRunner(
             "CostCollector[{CorrelationId}]: {Status} in {DurationMs} ms (trigger={Trigger}).",
             correlationId, auditRecord.Status, auditRecord.DurationMs, trigger);
         return auditRecord;
+    }
+
+    // AI usage is supplementary: a failure must never fail the cost collection run.
+    private async Task CollectAiUsageAsync(string correlationId)
+    {
+        try
+        {
+            await aiUsage.CollectAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "CostCollector[{CorrelationId}]: AI usage collection failed.", correlationId);
+        }
     }
 
     private async Task WaitForOtherPartitionsAsync(string correlationId, int partitionCount)

@@ -107,6 +107,7 @@ else
 }
 
 builder.Services.AddSingleton<CostCollectionRunner>();
+builder.Services.AddSingleton<AiUsageService>();
 
 if (publishScheduled)
 {

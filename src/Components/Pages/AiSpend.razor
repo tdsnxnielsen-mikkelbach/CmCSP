@@ -1,0 +1,226 @@
+@page "/ai-spend"
+@inherits CostPageBase
+@inject AiUsageService AiUsage
+
+<PageTitle>AI Spend – CSP Dashboard</PageTitle>
+
+<PageTour />
+
+<LoadingErrorDisplay Loading="@_loading" Error="@_error" />
+
+<RadzenText Class="mb-1 fw-bold" data-tour="10" data-tour-title="AI Spend" data-tour-desc="Azure OpenAI / Foundry token usage and spend by model and token type, with a monthly budget watch." TextStyle="TextStyle.H5">AI Spend</RadzenText>
+<RadzenText Class="mb-4" TextStyle="TextStyle.Body2" Style="color: var(--rz-secondary);">
+    Azure OpenAI / Foundry token usage and cost by model and token type, collected nightly from
+    Cost Management. The watch compares this month's AI spend with the
+    @Fmt(Options.AiSpend.MonthlyBudget) monthly AI budget and the same period last month.
+</RadzenText>
+
+@if (!_loading && !AiUsage.IsEnabled)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Info" Class="mb-4" AllowClose="false">
+        AI usage tracking requires the database store and <code>AzureCostManagement:AiSpend:Enabled</code>.
+    </RadzenAlert>
+}
+else if (!_loading && _rangeRows.Count == 0)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Info" Class="mb-4" AllowClose="false">
+        No AI usage found for the selected period. Usage appears after the next cost collection run.
+    </RadzenAlert>
+}
+
+@if (_status is { Level: not AiSpendLevel.Ok } status)
+{
+    <RadzenAlert AlertStyle="@(status.Level == AiSpendLevel.OverBudget ? AlertStyle.Danger : AlertStyle.Warning)"
+                 Class="mb-4" AllowClose="false"
+                 Title="@(status.Level == AiSpendLevel.OverBudget ? "AI budget exceeded" : "AI spend warning")">
+        @foreach (var reason in status.Reasons)
+        {
+            <div>@reason</div>
+        }
+    </RadzenAlert>
+}
+
+@* ── KPI cards ──────────────────────────────────────────────────────────────── *@
+<RadzenRow Class="mb-4" data-tour="12" data-tour-title="AI budget watch" data-tour-desc="Month-to-date AI spend against the monthly AI budget, the run-rate forecast and growth versus last month." Gap="1rem">
+    <KpiCard Label="AI Spend (MTD)"
+             Value="@Fmt(_status?.MonthToDate ?? 0m)"
+             Footer="@($"{_status?.PercentUsed ?? 0m:N0}% of {Fmt(Options.AiSpend.MonthlyBudget)}")"
+             ValueColor="@LevelColor"
+             Sm="6" Md="3" />
+    <KpiCard Label="Forecast (month)"
+             Value="@Fmt(_status?.Forecast ?? 0m)"
+             Footer="@($"{_status?.ForecastPercent ?? 0m:N0}% of budget")"
+             ValueColor="@((_status?.ForecastPercent ?? 0m) >= 100m ? BadgeStyle.Warning : BadgeStyle.Base)"
+             Sm="6" Md="3" />
+    <KpiCard Label="vs. same period last month"
+             Value="@(_status?.GrowthPercent is { } g ? $"{g:+0;-0;0}%" : "n/a")"
+             Footer="@($"Last month: {Fmt(_status?.PreviousPeriod ?? 0m)}")"
+             ValueColor="@((_status?.GrowthPercent ?? 0m) >= Options.AiSpend.GrowthWarningPercent ? BadgeStyle.Warning : BadgeStyle.Base)"
+             Sm="6" Md="3" />
+    <KpiCard Label="Tokens (selected period)"
+             Value="@FmtTokens(_rangeTokens)"
+             Footer="@($"{Fmt(_rangeCost)} · {CostPerMillion(_rangeCost, _rangeTokens)} / 1M tokens")"
+             Sm="6" Md="3" />
+</RadzenRow>
+
+<RadzenRow Gap="1rem">
+    <RadzenColumn Size="12">
+        <RadzenCard Class="pa-4">
+            <RadzenText Class="mb-3 fw-bold" TextStyle="TextStyle.Subtitle1">Daily AI Spend</RadzenText>
+            <ApexChart TItem="DayPoint" Options="_dailyOpts" @key="ChartKey">
+                <ApexPointSeries TItem="DayPoint"
+                                 Items="_daily"
+                                 Name="AI cost"
+                                 XValue="@(e => e.Day)"
+                                 YValue="@(e => (decimal?)e.Cost)"
+                                 SeriesType="SeriesType.Bar" />
+            </ApexChart>
+        </RadzenCard>
+    </RadzenColumn>
+
+    <RadzenColumn Size="12" SizeMD="7">
+        <RadzenCard Class="pa-4">
+            <RadzenText Class="mb-3 fw-bold" TextStyle="TextStyle.Subtitle1">Cost by Model</RadzenText>
+            <ApexChart TItem="LabelPoint" Options="_modelOpts" @key="ChartKey">
+                <ApexPointSeries TItem="LabelPoint"
+                                 Items="_byModel.Take(15).ToList()"
+                                 Name="Cost"
+                                 XValue="@(e => e.Label)"
+                                 YValue="@(e => (decimal?)e.Value)"
+                                 SeriesType="SeriesType.Bar" />
+            </ApexChart>
+        </RadzenCard>
+    </RadzenColumn>
+
+    <RadzenColumn Size="12" SizeMD="5">
+        <RadzenCard Class="pa-4">
+            <RadzenText Class="mb-3 fw-bold" TextStyle="TextStyle.Subtitle1">Cost by Token Type</RadzenText>
+            <ApexChart TItem="LabelPoint" Options="_typeOpts" @key="ChartKey">
+                <ApexPointSeries TItem="LabelPoint"
+                                 Items="_byType"
+                                 Name="Cost"
+                                 XValue="@(e => e.Label)"
+                                 YValue="@(e => (decimal?)e.Value)"
+                                 SeriesType="SeriesType.Donut" />
+            </ApexChart>
+        </RadzenCard>
+    </RadzenColumn>
+
+    <RadzenColumn Size="12">
+        <RadzenCard Class="pa-4">
+            <RadzenText Class="mb-3 fw-bold" TextStyle="TextStyle.Subtitle1">Usage by Model &amp; Token Type</RadzenText>
+            <RadzenDataGrid FilterMode="Radzen.FilterMode.Simple" TItem="DetailRow" Data="_details" AllowSorting="true" AllowMultiColumnSorting="true" AllowFiltering="true" Density="Density.Compact" AllowPaging="true" PageSize="25" PageSizeOptions="@(new int[] { 10, 25, 50, 100 })" ShowPagingSummary="true">
+                <Columns>
+                    <RadzenDataGridColumn Property="Model" Title="Model" TItem="DetailRow" />
+                    <RadzenDataGridColumn Property="TokenType" Title="Token type" TItem="DetailRow" />
+                    <RadzenDataGridColumn Property="Subscription" Title="Subscription" TItem="DetailRow" />
+                    <RadzenDataGridColumn Property="Tokens" Title="Tokens" TItem="DetailRow" FormatString="{0:N0}" />
+                    <RadzenDataGridColumn Property="Cost" Title="@($"Cost ({Options.TargetCurrency})")" TItem="DetailRow" FormatString="{0:N2}" />
+                    <RadzenDataGridColumn Property="CostPerMillion" Title="@($"{Options.TargetCurrency} / 1M tokens")" TItem="DetailRow" FormatString="{0:N2}" />
+                </Columns>
+            </RadzenDataGrid>
+        </RadzenCard>
+    </RadzenColumn>
+</RadzenRow>
+
+@code {
+    private record DayPoint(string Day, decimal Cost);
+    private record LabelPoint(string Label, decimal Value);
+    private record DetailRow(string Model, string TokenType, string Subscription, decimal Tokens, decimal Cost, decimal? CostPerMillion);
+
+    private AiSpendStatus? _status;
+    private List<AiUsageRow> _rangeRows = [];
+    private decimal _rangeCost;
+    private decimal _rangeTokens;
+    private List<DayPoint> _daily = [];
+    private List<LabelPoint> _byModel = [];
+    private List<LabelPoint> _byType = [];
+    private List<DetailRow> _details = [];
+
+    private readonly ApexChartOptions<DayPoint> _dailyOpts = ApexChartPresets.VerticalBar<DayPoint>();
+    private readonly ApexChartOptions<LabelPoint> _modelOpts = ApexChartPresets.HorizontalBar<LabelPoint>();
+    private readonly ApexChartOptions<LabelPoint> _typeOpts = ApexChartPresets.Donut<LabelPoint>();
+
+    private BadgeStyle LevelColor => _status?.Level switch
+    {
+        AiSpendLevel.OverBudget => BadgeStyle.Danger,
+        AiSpendLevel.Warning => BadgeStyle.Warning,
+        _ => BadgeStyle.Base
+    };
+
+    protected override async Task LoadAsync(CancellationToken ct)
+    {
+        await RunLoadAsync(async () =>
+        {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var rangeStart = DateOnly.FromDateTime(RangeStart);
+            var rangeEnd = DateOnly.FromDateTime(RangeEnd);
+            var watchStart = new DateOnly(today.Year, today.Month, 1).AddMonths(-1);
+            var from = rangeStart < watchStart ? rangeStart : watchStart;
+
+            var sel = State.SelectedSubscriptionIds;
+            var rows = (await AiUsage.GetUsageAsync(from, ct))
+                .Where(r => sel.Count == 0 || sel.Contains(r.SubscriptionId))
+                .ToList();
+
+            _status = AiSpendWatch.Evaluate(
+                rows.GroupBy(r => r.Date).Select(g => (g.Key, g.Sum(r => r.NormalizedCost))),
+                today,
+                Options.AiSpend.MonthlyBudget,
+                Options.AiSpend.WarningThresholdPercent,
+                Options.AiSpend.GrowthWarningPercent,
+                Options.TargetCurrency);
+
+            _rangeRows = rows.Where(r => r.Date >= rangeStart && r.Date <= rangeEnd).ToList();
+            _rangeCost = _rangeRows.Sum(r => r.NormalizedCost);
+            _rangeTokens = _rangeRows.Sum(r => r.Tokens);
+
+            _daily = _rangeRows
+                .GroupBy(r => r.Date)
+                .OrderBy(g => g.Key)
+                .Select(g => new DayPoint(g.Key.ToString("yyyy-MM-dd"), Math.Round(g.Sum(r => r.NormalizedCost), 2)))
+                .ToList();
+
+            _byModel = _rangeRows
+                .GroupBy(r => r.Model)
+                .Select(g => new LabelPoint(g.Key, Math.Round(g.Sum(r => r.NormalizedCost), 2)))
+                .OrderByDescending(p => p.Value)
+                .ToList();
+
+            _byType = _rangeRows
+                .GroupBy(r => r.TokenType)
+                .Select(g => new LabelPoint(g.Key, Math.Round(g.Sum(r => r.NormalizedCost), 2)))
+                .Where(p => p.Value > 0)
+                .OrderByDescending(p => p.Value)
+                .ToList();
+
+            _details = _rangeRows
+                .GroupBy(r => (r.Model, r.TokenType, r.SubscriptionId))
+                .Select(g =>
+                {
+                    var cost = g.Sum(r => r.NormalizedCost);
+                    var tokens = g.Sum(r => r.Tokens);
+                    return new DetailRow(
+                        g.Key.Model,
+                        g.Key.TokenType,
+                        GetSubName(g.Key.SubscriptionId),
+                        tokens,
+                        cost,
+                        tokens > 0 ? cost / tokens * 1_000_000m : null);
+                })
+                .OrderByDescending(r => r.Cost)
+                .ToList();
+        }, ct);
+    }
+
+    private static string FmtTokens(decimal tokens) => tokens switch
+    {
+        >= 1_000_000_000m => $"{tokens / 1_000_000_000m:N2}B",
+        >= 1_000_000m => $"{tokens / 1_000_000m:N2}M",
+        >= 1_000m => $"{tokens / 1_000m:N1}K",
+        _ => $"{tokens:N0}"
+    };
+
+    private string CostPerMillion(decimal cost, decimal tokens) =>
+        tokens > 0 ? $"{cost / tokens * 1_000_000m:N2} {Options.TargetCurrency}" : "n/a";
+}

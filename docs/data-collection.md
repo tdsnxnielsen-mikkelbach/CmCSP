@@ -63,6 +63,25 @@ mapped subscription IDs; customer exports are not assumed readable from home sto
 Tag chargeback can be unavailable where the CSP Query API rejects the tag dimension.
 The collector publishes tenant-scoped caches and refreshes the partner aggregate.
 
+## AI usage collection
+
+Inside each collection context (home and every customer tenant) the collector also
+queries the Cost Management Query API for the `AzureCostManagement:AiSpend:MeterCategories`
+(Azure OpenAI / Foundry) grouped daily by meter sub-category, meter and unit, and upserts
+`AiUsageFact`. Tokens are derived from the usage quantity and unit (`1K`, `1M`), and the meter
+name is classified into model and token type (input, cached input, cache write, output,
+embedding). A subscription without rows is backfilled for `BackfillDays`; afterwards only the
+previous and current month are re-queried. Failures (including 429 throttling after retries)
+are logged and never fail the run. The `/ai-spend` page evaluates the monthly
+`AiSpend:MonthlyBudget` watch from these rows.
+
+A free Cost Management budget, [ai-budget.bicep](../infra/modules/ai-budget.bicep), emails the
+home subscription Owners at 80% / 100% actual and 100% forecast AI spend. Deploy it standalone:
+
+```powershell
+az deployment sub create -n cmcsp-ai-budget -l westeurope -f infra\modules\ai-budget.bicep -p amount=500
+```
+
 ## Audit and troubleshooting
 
 `CollectionAuditService` uses SQL `CollectionAudit` when configured; otherwise it

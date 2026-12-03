@@ -55,6 +55,36 @@ BEGIN
 END;
 GO
 
+-- ── AiUsageFact: AI (Azure OpenAI / Foundry) token usage per day/sub/meter ───
+IF OBJECT_ID(N'dbo.AiUsageFact', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.AiUsageFact
+    (
+        Id               BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_AiUsageFact PRIMARY KEY,
+        UsageDate        DATE           NOT NULL,
+        SubscriptionId   NVARCHAR(36)   NOT NULL,
+        MeterSubCategory NVARCHAR(256)  NOT NULL CONSTRAINT DF_AiUsageFact_SubCat   DEFAULT(N''),
+        Meter            NVARCHAR(256)  NOT NULL CONSTRAINT DF_AiUsageFact_Meter    DEFAULT(N''),
+        UnitOfMeasure    NVARCHAR(64)   NOT NULL CONSTRAINT DF_AiUsageFact_Unit     DEFAULT(N''),
+        Model            NVARCHAR(256)  NOT NULL CONSTRAINT DF_AiUsageFact_Model    DEFAULT(N''),
+        TokenType        NVARCHAR(32)   NOT NULL CONSTRAINT DF_AiUsageFact_TokType  DEFAULT(N''),
+        Quantity         DECIMAL(38,18) NOT NULL,
+        Tokens           DECIMAL(38,6)  NOT NULL,
+        Cost             DECIMAL(38,18) NOT NULL,
+        Currency         NVARCHAR(8)    NOT NULL,
+        NormalizedCost   DECIMAL(38,18) NOT NULL,
+        CustomerId       BIGINT         NOT NULL CONSTRAINT DF_AiUsageFact_CustomerId DEFAULT(0),
+        TenantId         NVARCHAR(36)   NOT NULL CONSTRAINT DF_AiUsageFact_TenantId   DEFAULT(N'')
+    );
+
+    CREATE UNIQUE INDEX UX_AiUsageFact_NaturalKey
+        ON dbo.AiUsageFact (UsageDate, SubscriptionId, MeterSubCategory, Meter, UnitOfMeasure, Currency);
+
+    CREATE INDEX IX_AiUsageFact_Customer_UsageDate
+        ON dbo.AiUsageFact (CustomerId, UsageDate);
+END;
+GO
+
 -- ── CollectionAudit: cost-collection run history ─────────────────────────────
 IF OBJECT_ID(N'dbo.CollectionAudit', N'U') IS NULL
 BEGIN

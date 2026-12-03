@@ -70,6 +70,10 @@ stamping on writes; view filters never widen the authorized tenant scope.
   `ICostManagementService.RefreshAsync()`. Any new cache key must also be produced there.
 - Inventory, security and carbon enrichments are separate on-demand ARM reads with
   their own in-process memoization, not collected cost datasets.
+- AI token usage (`AiUsageService`) is a separate, uncached dataset: the collector writes
+  `AiUsageFact` from the Cost Management Query API inside each `CostCollectionContext`
+  (best-effort, never failing the run); the web app reads it tenant-scoped straight from the
+  database. It has no cache key.
 
 ### Configuration
 TTL and store settings live in `CostManagementOptions` (`appsettings.json` → `AzureCostManagement`):

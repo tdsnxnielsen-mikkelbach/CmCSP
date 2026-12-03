@@ -51,6 +51,36 @@ public sealed class CostFact
 }
 
 /// <summary>
+/// One day of AI (Azure OpenAI / Foundry) meter usage for a subscription. One row per
+/// (UsageDate, SubscriptionId, MeterSubCategory, Meter, UnitOfMeasure, Currency).
+/// <see cref="Model"/>, <see cref="TokenType"/> and <see cref="Tokens"/> are derived from the
+/// meter name and unit at collection time.
+/// </summary>
+public sealed class AiUsageFact
+{
+    public long Id { get; set; }
+    public DateOnly UsageDate { get; set; }
+    public string SubscriptionId { get; set; } = string.Empty;
+    public string MeterSubCategory { get; set; } = string.Empty;
+    public string Meter { get; set; } = string.Empty;
+    public string UnitOfMeasure { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
+    public string TokenType { get; set; } = string.Empty;
+
+    /// <summary>Billed quantity in <see cref="UnitOfMeasure"/> units (e.g. 2.5 of "1M").</summary>
+    public decimal Quantity { get; set; }
+
+    /// <summary>Absolute token count (0 for non-token meters).</summary>
+    public decimal Tokens { get; set; }
+
+    public decimal Cost { get; set; }
+    public string Currency { get; set; } = string.Empty;
+    public decimal NormalizedCost { get; set; }
+    public long CustomerId { get; set; }
+    public string TenantId { get; set; } = string.Empty;
+}
+
+/// <summary>
 /// One row of the cost-collection audit trail (durable replacement for the
 /// <c>cmcspcollectaudit</c> Table Storage table). Written by the CostCollectorJob.
 /// </summary>

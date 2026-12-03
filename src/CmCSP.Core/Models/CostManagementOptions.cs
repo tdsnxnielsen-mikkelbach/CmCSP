@@ -233,4 +233,33 @@ public class CostManagementOptions
         /// </summary>
         public string HomeCustomerName { get; set; } = "Home tenant";
     }
+
+    // ── AI spend watch ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// AI (Azure OpenAI / Foundry) token-usage collection and spend watch. Usage is collected
+    /// per subscription via the Cost Management Query API into the <c>AiUsageFact</c> table.
+    /// </summary>
+    public AiSpendOptions AiSpend { get; set; } = new();
+
+    public sealed class AiSpendOptions
+    {
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>Monthly AI spend budget in TargetCurrency used by the in-app watch.</summary>
+        public decimal MonthlyBudget { get; set; } = 500m;
+
+        /// <summary>Percentage of the budget (actual or forecast) that raises a warning.</summary>
+        public decimal WarningThresholdPercent { get; set; } = 80m;
+
+        /// <summary>Month-over-month growth percentage (same period) that raises a warning.</summary>
+        public decimal GrowthWarningPercent { get; set; } = 50m;
+
+        /// <summary>Days of history queried for a subscription that has no AI usage rows yet.</summary>
+        public int BackfillDays { get; set; } = 364;
+
+        /// <summary>Cost Management meter categories treated as AI spend.</summary>
+        public List<string> MeterCategories { get; set; } =
+            ["Foundry Models", "Foundry Tools", "Azure OpenAI", "Cognitive Services"];
+    }
 }

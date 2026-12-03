@@ -9,6 +9,7 @@ namespace CmCSP.Data;
 public sealed class CmcspDbContext(DbContextOptions<CmcspDbContext> options) : DbContext(options)
 {
     public DbSet<CostFact> CostFacts => Set<CostFact>();
+    public DbSet<AiUsageFact> AiUsageFacts => Set<AiUsageFact>();
     public DbSet<CollectionAuditEntity> CollectionAudit => Set<CollectionAuditEntity>();
     public DbSet<UserSubscriptionEntity> UserSubscriptions => Set<UserSubscriptionEntity>();
     public DbSet<AppSettingEntity> AppSettings => Set<AppSettingEntity>();
@@ -48,6 +49,32 @@ public sealed class CmcspDbContext(DbContextOptions<CmcspDbContext> options) : D
             // Phase 9: the per-customer read shape (partner picks a customer; customer sees own).
             e.HasIndex(x => new { x.CustomerId, x.Dataset, x.UsageDate })
                 .HasDatabaseName("IX_CostFact_Customer_Dataset_UsageDate");
+        });
+
+        modelBuilder.Entity<AiUsageFact>(e =>
+        {
+            e.ToTable("AiUsageFact");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.UsageDate).HasColumnType("date");
+            e.Property(x => x.SubscriptionId).HasMaxLength(36).IsRequired();
+            e.Property(x => x.MeterSubCategory).HasMaxLength(256).HasDefaultValue(string.Empty);
+            e.Property(x => x.Meter).HasMaxLength(256).HasDefaultValue(string.Empty);
+            e.Property(x => x.UnitOfMeasure).HasMaxLength(64).HasDefaultValue(string.Empty);
+            e.Property(x => x.Model).HasMaxLength(256).HasDefaultValue(string.Empty);
+            e.Property(x => x.TokenType).HasMaxLength(32).HasDefaultValue(string.Empty);
+            e.Property(x => x.Quantity).HasColumnType("decimal(38,18)");
+            e.Property(x => x.Tokens).HasColumnType("decimal(38,6)");
+            e.Property(x => x.Cost).HasColumnType("decimal(38,18)");
+            e.Property(x => x.Currency).HasMaxLength(8).IsRequired();
+            e.Property(x => x.NormalizedCost).HasColumnType("decimal(38,18)");
+            e.Property(x => x.CustomerId).HasDefaultValue(0L);
+            e.Property(x => x.TenantId).HasMaxLength(36).HasDefaultValue(string.Empty);
+
+            e.HasIndex(x => new { x.UsageDate, x.SubscriptionId, x.MeterSubCategory, x.Meter, x.UnitOfMeasure, x.Currency })
+                .IsUnique()
+                .HasDatabaseName("UX_AiUsageFact_NaturalKey");
+            e.HasIndex(x => new { x.CustomerId, x.UsageDate })
+                .HasDatabaseName("IX_AiUsageFact_Customer_UsageDate");
         });
 
         modelBuilder.Entity<CollectionAuditEntity>(e =>
