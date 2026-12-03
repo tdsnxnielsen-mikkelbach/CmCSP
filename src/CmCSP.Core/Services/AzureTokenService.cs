@@ -10,9 +10,9 @@ namespace CmCSP.Services;
 /// <summary>
 /// Acquires OAuth2 bearer tokens for the Azure Management API.
 ///
-/// API authentication uses either a client secret, managed-identity federation, or the shared
-/// workload credential directly. The secret remains available to the web app's OIDC sign-in
-/// until that separate confidential-client flow has its own supported assertion configuration.
+/// API authentication uses managed-identity federation, a legacy client secret, or the shared
+/// workload credential directly. Web OIDC adds a managed-identity assertion during authorization-code
+/// redemption when federation is enabled; the secret fallback is only for non-federated deployments.
 ///
 /// Phase 9 (multi-tenancy): when a per-customer <see cref="TenantScope"/> is ambient and the
 /// service is running in service-principal mode, ARM tokens are acquired against the customer's

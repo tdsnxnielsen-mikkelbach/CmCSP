@@ -6,6 +6,7 @@ public class CostManagementOptions
 
     public string TenantId { get; set; } = string.Empty;
     public string ClientId { get; set; } = string.Empty;
+    /// <summary>Legacy app credential used only when managed-identity federation is disabled.</summary>
     public string ClientSecret { get; set; } = string.Empty;
     /// <summary>Use the selected user-assigned identity to exchange tokens for the Entra app.</summary>
     public bool UseManagedIdentityFederation { get; set; }

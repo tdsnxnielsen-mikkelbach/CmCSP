@@ -71,6 +71,8 @@ ApexCharts. driver.js provides page-specific guided tours.
 
 Install the .NET 10 SDK. Azure operations additionally require Azure CLI,
 Azure Developer CLI, PowerShell 7, and access to the configured resources.
+Local sign-in/API access uses the legacy client-secret fallback; deployed
+federated environments use the web and collector managed identities.
 
 ```powershell
 dotnet restore CmCSP.slnx
@@ -90,11 +92,12 @@ Do not put credentials in source control or include them in logs.
 Defaults are in [appsettings.json](src/appsettings.json); option types are in
 [CostManagementOptions.cs](src/CmCSP.Core/Models/CostManagementOptions.cs).
 Environment variables use `__` in place of `:`. Deployed identity settings are
-wired by the provisioning hook; the client secret is a Key Vault reference.
+wired by the provisioning hook; the client secret is a Key Vault reference only
+when managed-identity federation is disabled.
 
 | Setting | Purpose |
 |---|---|
-| `AzureCostManagement:TenantId/ClientId/ClientSecret` | Entra sign-in and service-principal Azure access |
+| `AzureCostManagement:TenantId/ClientId/ClientSecret` | Tenant/app identity; `ClientSecret` is only the non-federated fallback |
 | `AzureCostManagement:SubscriptionIds` | Home subscription registry, augmented by runtime additions |
 | `AzureCostManagement:TargetCurrency/ExchangeRates` | Cost normalization |
 | `AzureCostManagement:ExportBlob` | Export source location and enablement |

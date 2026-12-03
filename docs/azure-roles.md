@@ -43,9 +43,10 @@ that delivery path does not support a workload managed identity. This exception 
 for the Azure export service only; the app, collector, and backfill authenticate to
 Storage with managed identity and do not use that SAS.
 
-The Entra service principal is used in client-secret mode; managed identity is
-used by the token service when no application secret is configured. Assign
-read permissions to the identity that actually acquires the token.
+The Entra service principal can use a client secret in legacy deployments or a
+managed-identity assertion when federation is enabled. The UAMI authenticates
+the app; Cost Management role assignments remain on the app's service principal.
+Assign platform roles such as Storage and Service Bus access to the workload UAMI.
 
 Cost visibility must also be enabled in Partner Center for applicable CSP
 subscriptions. `IndirectCostDisabled` is an agreement/visibility issue rather
@@ -84,12 +85,20 @@ registration, in the same home tenant as the app. Configure the federated creden
 with issuer `https://login.microsoftonline.com/<home-tenant-id>/v2.0`, subject equal
 to the identity's **principal/object ID**, and audience `api://AzureADTokenExchange`.
 Create a separate trust for each workload identity, and ensure the multi-tenant app
-has been consented in each customer tenant. This does not replace the current OIDC
-sign-in credential: keep `ClientSecret` configured until the web confidential-client
-sign-in flow is migrated and verified separately.
-The default is `false`, so deployments stay on the existing client-secret flow
-until federation is provisioned. Set `USE_MANAGED_IDENTITY_FEDERATION=true` in the
-azd environment only after both trusts are configured and verified.
+has been consented in each customer tenant. Web OIDC uses
+`ClientCredentials:0:SourceType=SignedAssertionFromManagedIdentity` and
+`ClientCredentials:0:ManagedIdentityClientId` set to the web UAMI client ID.
+The sign-in-only Microsoft.Identity.Web setup does not attach a managed-identity
+assertion from configuration alone. The app adds it to the ASP.NET Core
+authorization-code redemption request; a settings-only rollout on an older
+image can therefore fail with `AADSTS7000218` even when Entra accepts the user.
+Deploy the assertion-capable web image before switching the OIDC settings on a
+running app. The provisioning hook removes client-secret references
+from workloads when federation is enabled, but retains the active Key Vault secret
+for rollback until a fresh OIDC sign-in is verified. Then remove the Key Vault
+secret and clear the `CMCSP_CLIENT_SECRET` value from the azd environment. The default is
+`false`; set `USE_MANAGED_IDENTITY_FEDERATION=true` only after both trusts are configured.
+With federation disabled, `ClientSecret` remains the legacy OIDC/API-token credential.
 
 The provisioning hook configures Azure SQL with `Authentication=Active Directory
 Managed Identity` and the respective workload client ID as `User Id`. Redis uses

@@ -6,10 +6,10 @@
     Runs after `azd provision` (infra/main.bicep). Replaces Phases 5-7 of the
     legacy scripts/deploy.ps1:
 
-      5. Seed Key Vault secrets (identity + optional Cost Details settings).
+      5. Seed Key Vault secrets (including the legacy app secret only when
+         managed-identity federation is disabled).
       6. Wire Container App + cost collector Job environment variables.
-         Keep the client-secret reference on the web app for OIDC; collector
-         workloads use federation when enabled.
+         Use the web UAMI assertion for OIDC and API tokens when federation is enabled.
       6b. Assign Cost Management Contributor to the Entra App SP on every
           configured subscription (required for export auto-provisioning).
       7. Deploy the Cost Management export at the scope selected by EXPORT_SCOPE:
@@ -37,7 +37,8 @@
     Configure with azd before provisioning, e.g.:
       azd env set CMCSP_TENANT_ID        <tenant-guid>
       azd env set CMCSP_CLIENT_ID        <app-client-id>
-      azd env set CMCSP_CLIENT_SECRET    <app-client-secret>   # sensitive
+      azd env set CMCSP_CLIENT_SECRET    <app-client-secret>   # only when federation is disabled
+      azd env set USE_MANAGED_IDENTITY_FEDERATION true          # after both FICs exist
       azd env set CMCSP_SUBSCRIPTION_IDS <guid1,guid2,...>
 
       # Export scope switch (subscription | billing | none)
@@ -166,6 +167,7 @@ $appRg            = Require-Env 'AZURE_RESOURCE_GROUP'
 $containerAppName = Require-Env 'CONTAINER_APP_NAME'
 $collectJobName   = Get-Env    'COLLECT_JOB_NAME' "$containerAppName-collect"
 $collectionMessagingEnabled = (Get-Env 'COLLECTION_MESSAGING_ENABLED' 'false').ToLowerInvariant() -eq 'true'
+$useManagedIdentityFederation = (Get-Env 'USE_MANAGED_IDENTITY_FEDERATION' 'false').ToLowerInvariant() -eq 'true'
 $collectionWorkerName = Get-Env 'COLLECTION_WORKER_NAME'
 if (-not $collectionWorkerName -and $collectionMessagingEnabled) {
     $collectionWorkerName = "$containerAppName-collect-worker"
@@ -183,7 +185,7 @@ $exportContainer  = Get-Env    'EXPORT_CONTAINER_NAME' 'cost-exports'
 
 $tenantId         = Require-Env 'CMCSP_TENANT_ID'
 $clientId         = Require-Env 'CMCSP_CLIENT_ID'
-$clientSecret     = Require-Env 'CMCSP_CLIENT_SECRET'
+$clientSecret     = if ($useManagedIdentityFederation) { Get-Env 'CMCSP_CLIENT_SECRET' '' } else { Require-Env 'CMCSP_CLIENT_SECRET' }
 $subscriptionIds  = (Require-Env 'CMCSP_SUBSCRIPTION_IDS') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 
 # Phase 9 (CSP multi-tenancy): the home tenant the bootstrap "home" customer is seeded with.
@@ -222,9 +224,9 @@ if (-not $existingKvRole) {
 $secrets = [ordered]@{
     'CmCSP--TenantId'        = $tenantId
     'CmCSP--ClientId'        = $clientId
-    'CmCSP--ClientSecret'    = $clientSecret
     'CmCSP--SubscriptionIds' = ($subscriptionIds -join ',')
 }
+if (-not $useManagedIdentityFederation) { $secrets['CmCSP--ClientSecret'] = $clientSecret }
 if ($enableCostDetails)   { $secrets['CmCSP--CostDetails--Enabled'] = 'true' }
 if ($billingAccountId)    { $secrets['CmCSP--BillingAccount--BillingAccountId'] = $billingAccountId }
 
@@ -255,10 +257,8 @@ if (-not $dataPlatformEnabled) {
     $dataPlatformEnabled = (Get-Env 'DEPLOY_DATA_PLATFORM' 'false').ToLowerInvariant() -eq 'true'
 }
 
-# Key Vault reference consumed as a Container App secret (resolved via the app MI).
-# The web app keeps 'client-secret' for OIDC sign-in. Collector workloads only need
-# it when managed-identity federation is disabled.
-$useManagedIdentityFederation = (Get-Env 'USE_MANAGED_IDENTITY_FEDERATION' 'false').ToLowerInvariant() -eq 'true'
+# Key Vault references are resolved via each workload's managed identity.
+# The client secret is only used by legacy deployments with federation disabled.
 
 function Set-KeyVaultReference([string]$workload, [string]$name, [string]$secret, [string]$identity) {
     [string[]]$resourceCommand = if ($workload -eq $collectJobName) { @('containerapp', 'job') } else { @('containerapp') }
@@ -283,9 +283,9 @@ function Remove-SecretReference([string]$workload, [string]$name) {
     if ($LASTEXITCODE -ne 0) { throw "Could not remove secret reference '$name' from '$workload'." }
 }
 
-Write-Host "  Adding Key Vault secret reference 'client-secret'..."
-Set-KeyVaultReference $containerAppName 'client-secret' 'CmCSP--ClientSecret' $webIdentityId
 if (-not $useManagedIdentityFederation) {
+    Write-Host "  Wiring legacy client-secret references..."
+    Set-KeyVaultReference $containerAppName 'client-secret' 'CmCSP--ClientSecret' $webIdentityId
     Set-KeyVaultReference $collectJobName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
     if ($collectionWorkerName) {
         Set-KeyVaultReference $collectionWorkerName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
@@ -320,14 +320,33 @@ else {
     $envPairs += "AzureCostManagement__AzureCache__CacheContainerName=cmcspcache"
 }
 
-$webEnvPairs = $envPairs + 'AzureCostManagement__ClientSecret=secretref:client-secret'
+$webEnvPairs = $envPairs
+if ($useManagedIdentityFederation) {
+    $webEnvPairs += 'AzureCostManagement__ClientCredentials__0__SourceType=SignedAssertionFromManagedIdentity'
+    $webEnvPairs += "AzureCostManagement__ClientCredentials__0__ManagedIdentityClientId=$webClientId"
+}
+else {
+    $webEnvPairs += 'AzureCostManagement__ClientSecret=secretref:client-secret'
+}
 $collectorEnvPairs = $envPairs
 if (-not $useManagedIdentityFederation) {
     $collectorEnvPairs += 'AzureCostManagement__ClientSecret=secretref:client-secret'
 }
 
 Write-Host "  Updating Container App with $($webEnvPairs.Count) environment variables..."
-az containerapp update --name $containerAppName --resource-group $appRg --set-env-vars @webEnvPairs --only-show-errors | Out-Null
+if ($useManagedIdentityFederation) {
+    az containerapp update --name $containerAppName --resource-group $appRg `
+        --remove-env-vars AzureCostManagement__ClientSecret --set-env-vars @webEnvPairs `
+        --only-show-errors | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not configure federated OIDC credentials on '$containerAppName'." }
+    Remove-SecretReference $containerAppName 'client-secret'
+}
+else {
+    az containerapp update --name $containerAppName --resource-group $appRg `
+        --remove-env-vars AzureCostManagement__ClientCredentials__0__SourceType AzureCostManagement__ClientCredentials__0__ManagedIdentityClientId `
+        --set-env-vars @webEnvPairs --only-show-errors | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not configure legacy OIDC credentials on '$containerAppName'." }
+}
 
 # Ion Gateway + Partner Center API keys → Container App secrets + secretRef env (web app only;
 # the collector job does not perform margin enrichment). Only wired when the key was supplied.
@@ -374,6 +393,10 @@ if ($collectionWorkerName) {
             --set-env-vars @collectorEnvPairs --only-show-errors | Out-Null
     }
     if ($LASTEXITCODE -ne 0) { throw "Could not update collection worker '$collectionWorkerName' environment variables." }
+}
+
+if ($useManagedIdentityFederation) {
+    Write-Host "  Keeping the unused app client secret in Key Vault for rollback; remove it after fresh OIDC sign-in is verified."
 }
 
 $webPostgresConnectionString = Get-Env 'WEB_POSTGRES_CONNECTION_STRING'

@@ -17,7 +17,9 @@ ApexCharts. Azure infrastructure and deployment are described in the
    the [onboarding checklist](azure-roles.md#customer-tenant-onboarding).
 4. Authenticate the deployment operator with `az login` and `azd auth login`.
 5. Configure the azd environment's tenant, app ID, subscription list, and export scope.
-   Supply the app credential securely; the hook stores it in Key Vault.
+   When federation is disabled, supply the app credential securely; the hook stores
+   it in Key Vault. With federation enabled, configure both federated credentials
+   first and omit `CMCSP_CLIENT_SECRET`.
 6. Run `azd up`. For later code-only updates, run `azd deploy`.
 7. Add the deployed HTTPS sign-in URI to the app registration and verify login.
 8. Confirm export CSVs arrive, collection succeeds, and the dashboard has data.
@@ -34,22 +36,24 @@ The web app and collector have separate managed identities. Registry image pulls
 use the configured pull identity. SQL, Redis, Key Vault, and Storage permissions
 are separate from subscription Cost Management permissions.
 
-The Entra application credential currently supports interactive OIDC sign-in and
-the default service-principal API-token flow. Managed-identity federation can be
-enabled separately for ARM/Graph API tokens after a user-assigned identity is
-trusted by the app registration. Keep the OIDC credential until that separate
-sign-in flow is migrated and verified.
+The Entra application credential supports interactive OIDC sign-in and
+service-principal API-token acquisition. With managed-identity federation enabled,
+the web UAMI provides the OIDC client assertion and the collector UAMI provides
+API-token assertions.
 
 The deployment outputs `WEB_IDENTITY_PRINCIPAL_ID` and
 `COLLECT_IDENTITY_PRINCIPAL_ID` identify the workload UAMIs for their federated
 credentials. Configure each trust on the app registration with the home-tenant
 issuer, that identity's principal ID as the subject, and
 `api://AzureADTokenExchange` as the audience. Verify customer-tenant app consent
-and test both workloads before setting `useManagedIdentityFederation=true`.
-When federation is enabled, the provisioning hook removes the client-secret
-environment variable and Key Vault reference from the collector job and worker;
-the web app retains the secret only for its OIDC sign-in flow. With federation
-disabled, collector workloads retain the secret for the existing API-token flow.
+and test both workload trusts before setting `useManagedIdentityFederation=true`.
+With federation enabled, the web app uses the web UAMI assertion for OIDC code
+redemption, and the collector job and worker use the collector UAMI for API tokens.
+The provisioning hook removes the client-secret references from all workloads,
+but retains the active Key Vault secret as a rollback option. Verify a fresh
+sign-out/sign-in before deleting that secret from Key Vault and clearing the
+`CMCSP_CLIENT_SECRET` value from the azd environment. With federation disabled, the
+legacy client secret remains required for sign-in and API-token acquisition.
 
 ## Exports and subscription onboarding
 

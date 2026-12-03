@@ -41,8 +41,12 @@ azd env set CMCSP_SUBSCRIPTION_IDS "<subscription-guid>"
 azd env set EXPORT_SCOPE subscription
 ```
 
-Supply `CMCSP_CLIENT_SECRET` through your approved local secret-handling workflow;
-never commit the environment's secret values or print them in diagnostics.
+When managed-identity federation is disabled (the default), supply
+`CMCSP_CLIENT_SECRET` through your approved local secret-handling workflow. When
+federation is enabled, configure both workload federated credentials first and omit
+`CMCSP_CLIENT_SECRET`. Never commit secret values or print them in diagnostics.
+Set `USE_MANAGED_IDENTITY_FEDERATION=true` only after both federated credentials
+are configured on the app registration.
 Set the location/subscription when prompted, then run `azd up`.
 
 The stages are:

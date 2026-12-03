@@ -1,4 +1,6 @@
+using Azure.Core;
 using Azure.Extensions.AspNetCore.Configuration.Secrets;
+using Azure.Identity;
 using CmCSP.Api;
 using CmCSP.Components;
 using CmCSP.Data;
@@ -39,9 +41,7 @@ builder.Services.AddRazorComponents()
 builder.Services.AddRadzenComponents();
 
 // ── Authentication (Entra OIDC) ──────────────────────────────────────────────
-// Reuses AzureCostManagement:TenantId / ClientId / ClientSecret from the same
-// Entra app registration already used for the Cost Management API – no second
-// config section or set of credentials needed.
+// Reuses the Cost Management app registration for browser sign-in.
 builder.Services.AddMicrosoftIdentityWebAppAuthentication(
     builder.Configuration, configSectionName: CostManagementOptions.SectionName);
 // Force pure authorization code flow – avoids needing "ID tokens" implicit grant
@@ -50,6 +50,38 @@ builder.Services.Configure<OpenIdConnectOptions>(OpenIdConnectDefaults.Authentic
 {
     options.ResponseType = "code";
 });
+
+var oidcClientCredential = builder.Configuration.GetSection($"{CostManagementOptions.SectionName}:ClientCredentials:0");
+if (string.Equals(oidcClientCredential["SourceType"], "SignedAssertionFromManagedIdentity",
+    StringComparison.OrdinalIgnoreCase))
+{
+    if (!Guid.TryParse(oidcClientCredential["ManagedIdentityClientId"], out var clientId) || clientId == Guid.Empty)
+        throw new InvalidOperationException(
+            $"{oidcClientCredential.Path}:ManagedIdentityClientId must be the web managed identity's client ID.");
+
+    var oidcIdentity = new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClientId(clientId.ToString("D")));
+    var exchangeContext = new TokenRequestContext(["api://AzureADTokenExchange/.default"]);
+    builder.Services.Configure<OpenIdConnectOptions>(OpenIdConnectDefaults.AuthenticationScheme, options =>
+    {
+        options.ClientSecret = null;
+
+        // Sign-in-only Microsoft.Identity.Web leaves code redemption to ASP.NET Core.
+        // Supply the assertion on that request without enabling delegated API token acquisition.
+        var previousHandler = options.Events.OnAuthorizationCodeReceived;
+        options.Events.OnAuthorizationCodeReceived = async context =>
+        {
+            await previousHandler(context);
+            if (context.Result is not null || context.HandledCodeRedemption)
+                return;
+
+            var request = context.TokenEndpointRequest
+                ?? throw new InvalidOperationException("The OIDC authorization-code redemption request is missing.");
+            var assertion = await oidcIdentity.GetTokenAsync(exchangeContext, context.HttpContext.RequestAborted);
+            request.ClientAssertion = assertion.Token;
+            request.ClientAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+        };
+    });
+}
 
 // ── Phase 9: multi-tenant sign-in (gated) ────────────────────────────────────
 // When AzureCostManagement:MultiTenancy:Enabled = true the Entra app registration is

@@ -223,8 +223,8 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
             // ── Core configuration ──────────────────────────────────────────
             // All AzureCostManagement settings flow through environment variables.
             // Format: double-underscore maps to colon in ASP.NET Core config.
-            // Secret values (ClientSecret, SubscriptionIds, ConnectionStrings)
-            // should be stored in Key Vault and referenced here via secretRef.
+            // Legacy ClientSecret and connection strings should be stored in Key Vault
+            // and referenced via secretRef; federated deployments omit ClientSecret.
             {
               name: 'KeyVaultUri'
               value: kv.properties.vaultUri
@@ -242,7 +242,8 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
               value: 'http://+:80'
             }
             // ── Cost Management API (Query mode) ────────────────────────────
-            // TenantId and ClientId are plain strings; ClientSecret comes from Key Vault.
+            // TenantId and ClientId are plain strings. ClientSecret is only used when
+            // federation is disabled; federated OIDC uses the web UAMI assertion.
             {
               name: 'AzureCostManagement__TenantId'
               value: '' // set via az containerapp update (postprovision hook)
@@ -255,6 +256,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'AzureCostManagement__UseManagedIdentityFederation'
               value: '${useManagedIdentityFederation}'
             }
+            // Postprovision sets the web UAMI client assertion settings when enabled.
             // ── Blob Export mode ────────────────────────────────────────────
             {
               name: 'AzureCostManagement__ExportBlob__Enabled'
