@@ -7,8 +7,9 @@
     legacy scripts/deploy.ps1:
 
       5. Seed Key Vault secrets (identity + optional Cost Details settings).
-      6. Wire Container App + cost collector Job environment
-         variables, including the Key Vault reference for the client secret.
+      6. Wire Container App + cost collector Job environment variables.
+         Keep the client-secret reference on the web app for OIDC; collector
+         workloads use federation when enabled.
       6b. Assign Cost Management Contributor to the Entra App SP on every
           configured subscription (required for export auto-provisioning).
       7. Deploy the Cost Management export at the scope selected by EXPORT_SCOPE:
@@ -255,10 +256,10 @@ if (-not $dataPlatformEnabled) {
 }
 
 # Key Vault reference consumed as a Container App secret (resolved via the app MI).
-# NOTE: 'client-secret' (CmCSP--ClientSecret) is the Entra App credential used for
-# OIDC sign-in + the Cost Management Query API fallback — it is NOT a cache/storage
-# secret and is retained under MI-only operation. All cache, storage and SQL access
-# is managed-identity based (no connection-string secrets).
+# The web app keeps 'client-secret' for OIDC sign-in. Collector workloads only need
+# it when managed-identity federation is disabled.
+$useManagedIdentityFederation = (Get-Env 'USE_MANAGED_IDENTITY_FEDERATION' 'false').ToLowerInvariant() -eq 'true'
+
 function Set-KeyVaultReference([string]$workload, [string]$name, [string]$secret, [string]$identity) {
     [string[]]$resourceCommand = if ($workload -eq $collectJobName) { @('containerapp', 'job') } else { @('containerapp') }
     az @resourceCommand secret set --name $workload --resource-group $appRg `
@@ -267,11 +268,28 @@ function Set-KeyVaultReference([string]$workload, [string]$name, [string]$secret
     if ($LASTEXITCODE -ne 0) { throw "Could not set Key Vault reference '$name' on '$workload'." }
 }
 
+function Remove-SecretReference([string]$workload, [string]$name) {
+    $isJob = $workload -eq $collectJobName
+    [string[]]$resourceCommand = if ($isJob) { @('containerapp', 'job') } else { @('containerapp') }
+    $existingSecret = az @resourceCommand secret list --name $workload --resource-group $appRg `
+        --query "[?name=='$name'].name | [0]" --output tsv --only-show-errors
+    if ($LASTEXITCODE -ne 0) { throw "Could not list secrets on '$workload'." }
+    if (-not $existingSecret) { return }
+
+    $removeArgs = @('secret', 'remove', '--name', $workload, '--resource-group', $appRg,
+        '--secret-names', $name, '--only-show-errors')
+    if ($isJob) { $removeArgs += '--yes' }
+    az @resourceCommand @removeArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not remove secret reference '$name' from '$workload'." }
+}
+
 Write-Host "  Adding Key Vault secret reference 'client-secret'..."
 Set-KeyVaultReference $containerAppName 'client-secret' 'CmCSP--ClientSecret' $webIdentityId
-Set-KeyVaultReference $collectJobName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
-if ($collectionWorkerName) {
-    Set-KeyVaultReference $collectionWorkerName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
+if (-not $useManagedIdentityFederation) {
+    Set-KeyVaultReference $collectJobName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
+    if ($collectionWorkerName) {
+        Set-KeyVaultReference $collectionWorkerName 'client-secret' 'CmCSP--ClientSecret' $collectIdentityId
+    }
 }
 
 $subIdsEnv = @()
@@ -282,7 +300,6 @@ for ($i = 0; $i -lt $subscriptionIds.Count; $i++) {
 $envPairs = @(
     "AzureCostManagement__TenantId=$tenantId"
     "AzureCostManagement__ClientId=$clientId"
-    "AzureCostManagement__ClientSecret=secretref:client-secret"
     "AzureCostManagement__ExportBlob__Enabled=true"
     "AzureCostManagement__ExportBlob__StorageAccountUri=$storageUri"
     "AzureCostManagement__ExportBlob__StorageAccountResourceId=$storageId"
@@ -303,8 +320,14 @@ else {
     $envPairs += "AzureCostManagement__AzureCache__CacheContainerName=cmcspcache"
 }
 
-Write-Host "  Updating Container App with $($envPairs.Count) environment variables..."
-az containerapp update --name $containerAppName --resource-group $appRg --set-env-vars @envPairs --only-show-errors | Out-Null
+$webEnvPairs = $envPairs + 'AzureCostManagement__ClientSecret=secretref:client-secret'
+$collectorEnvPairs = $envPairs
+if (-not $useManagedIdentityFederation) {
+    $collectorEnvPairs += 'AzureCostManagement__ClientSecret=secretref:client-secret'
+}
+
+Write-Host "  Updating Container App with $($webEnvPairs.Count) environment variables..."
+az containerapp update --name $containerAppName --resource-group $appRg --set-env-vars @webEnvPairs --only-show-errors | Out-Null
 
 # Ion Gateway + Partner Center API keys → Container App secrets + secretRef env (web app only;
 # the collector job does not perform margin enrichment). Only wired when the key was supplied.
@@ -326,11 +349,31 @@ if ($ionEnv.Count -gt 0) {
 
 # Collect job runs the same data pipeline as the web app and takes the same cost + cache env vars.
 Write-Host "  Wiring collect job environment variables ($collectJobName)..."
-az containerapp job update --name $collectJobName --resource-group $appRg `
-    --set-env-vars @envPairs --only-show-errors 2>$null | Out-Null
+if ($useManagedIdentityFederation) {
+    az containerapp job update --name $collectJobName --resource-group $appRg `
+        --remove-env-vars AzureCostManagement__ClientSecret --set-env-vars @collectorEnvPairs `
+        --only-show-errors | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not remove the client-secret environment variable from '$collectJobName'." }
+    Remove-SecretReference $collectJobName 'client-secret'
+}
+else {
+    az containerapp job update --name $collectJobName --resource-group $appRg `
+        --set-env-vars @collectorEnvPairs --only-show-errors | Out-Null
+}
+if ($LASTEXITCODE -ne 0) { throw "Could not update collect job '$collectJobName' environment variables." }
 if ($collectionWorkerName) {
-    az containerapp update --name $collectionWorkerName --resource-group $appRg `
-        --set-env-vars @envPairs --only-show-errors | Out-Null
+    if ($useManagedIdentityFederation) {
+        az containerapp update --name $collectionWorkerName --resource-group $appRg `
+            --remove-env-vars AzureCostManagement__ClientSecret --set-env-vars @collectorEnvPairs `
+            --only-show-errors | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not remove the client-secret environment variable from '$collectionWorkerName'." }
+        Remove-SecretReference $collectionWorkerName 'client-secret'
+    }
+    else {
+        az containerapp update --name $collectionWorkerName --resource-group $appRg `
+            --set-env-vars @collectorEnvPairs --only-show-errors | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Could not update collection worker '$collectionWorkerName' environment variables." }
 }
 
 $webPostgresConnectionString = Get-Env 'WEB_POSTGRES_CONNECTION_STRING'

@@ -46,6 +46,10 @@ credentials. Configure each trust on the app registration with the home-tenant
 issuer, that identity's principal ID as the subject, and
 `api://AzureADTokenExchange` as the audience. Verify customer-tenant app consent
 and test both workloads before setting `useManagedIdentityFederation=true`.
+When federation is enabled, the provisioning hook removes the client-secret
+environment variable and Key Vault reference from the collector job and worker;
+the web app retains the secret only for its OIDC sign-in flow. With federation
+disabled, collector workloads retain the secret for the existing API-token flow.
 
 ## Exports and subscription onboarding
 
